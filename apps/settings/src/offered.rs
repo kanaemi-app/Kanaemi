@@ -9,7 +9,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kanaemi_config::{DictionarySource, MODEL_FILE, builtin_dictionary, dictionary_sources};
+use kanaemi_config::{
+    CONTEXT_MODEL_FILE, DictionarySource, MODEL_FILE, builtin_dictionary, dictionary_sources,
+};
 use kanaemi_core::Converter;
 use kanaemi_engine::{
     Dictionary, Engine, LineSink, RankingModel, Selections, Slot, TextDictionary, UserWord,
@@ -64,6 +66,11 @@ pub fn engine_without_words(
     if sources.ranking_model {
         engine.set_model(
             RankingModel::open(sources.dir.join(MODEL_FILE))
+                .ok()
+                .map(Arc::new),
+        );
+        engine.set_context_model(
+            kanaemi_engine::ContextModel::open(sources.dir.join(CONTEXT_MODEL_FILE))
                 .ok()
                 .map(Arc::new),
         );

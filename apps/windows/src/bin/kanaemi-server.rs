@@ -36,7 +36,8 @@ mod server {
     use kanaemi::bindings::*;
     use kanaemi::pipe::{self, MAX_LINE};
     use kanaemi_config::{
-        DICTIONARY_DIR, FILE_NAME, FUNCTIONS_DIR, Files, MODEL_FILE, ROMAJI_DIR, Settings,
+        CONTEXT_MODEL_FILE, DICTIONARY_DIR, FILE_NAME, FUNCTIONS_DIR, Files, MODEL_FILE,
+        ROMAJI_DIR, Settings,
     };
     use kanaemi_engine::{FileSink, LineSink, TextDictionary};
     use windows_core::*;
@@ -147,7 +148,7 @@ mod server {
         for folder in [DICTIONARY_DIR, ROMAJI_DIR, FUNCTIONS_DIR] {
             grant(&dir.join(folder), "(OI)(CI)(RX)", true);
         }
-        for file in [FILE_NAME, MODEL_FILE] {
+        for file in [FILE_NAME, MODEL_FILE, CONTEXT_MODEL_FILE] {
             grant(&dir.join(file), "(RX)", false);
         }
     }

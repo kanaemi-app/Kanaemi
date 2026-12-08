@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kanaemi_config::{
-    BUILTIN_PREFIX, DictionarySource, MODEL_FILE, builtin_dictionary, description,
-    dictionary_sources,
+    BUILTIN_PREFIX, CONTEXT_MODEL_FILE, DictionarySource, MODEL_FILE, builtin_dictionary,
+    description, dictionary_sources,
 };
 use kanaemi_engine::{
-    BinaryDictionary, Dictionary, DictionaryError, Engine, FileLock, FileSink, LineSink,
-    RankingModel, Selections, Slot, TextDictionary, is_binary, remove_set_aside,
+    BinaryDictionary, ContextModel, Dictionary, DictionaryError, Engine, FileLock, FileSink,
+    LineSink, RankingModel, Selections, Slot, TextDictionary, is_binary, remove_set_aside,
     replace_file_unsynced,
 };
 
@@ -25,6 +25,7 @@ type SharedDictionary = dyn Dictionary + Send + Sync;
 
 static DICTIONARIES: SharedFiles<SharedDictionary> = SharedFiles::new();
 static MODELS: SharedFiles<RankingModel> = SharedFiles::new();
+static CONTEXT_MODELS: SharedFiles<ContextModel> = SharedFiles::new();
 
 /// What candidates from the user custom dictionary name as their source, as
 /// the settings app lists it.
@@ -60,6 +61,7 @@ pub(crate) fn open_engine(
     let mut engine = Engine::new(slots, user, sink);
     engine.set_user_custom_name(Some(USER_CUSTOM_NAME.to_owned()));
     engine.set_model(read_model(support_dir));
+    engine.set_context_model(read_context_model(support_dir));
     engine
 }
 
@@ -167,6 +169,24 @@ fn read_model(support_dir: &Path) -> Option<Arc<RankingModel>> {
         .ok()
 }
 
+/// A broken or missing residual leaves the base model alone.
+fn read_context_model(support_dir: &Path) -> Option<Arc<ContextModel>> {
+    let path = support_dir.join(CONTEXT_MODEL_FILE);
+    if !path.exists() {
+        return None;
+    }
+    CONTEXT_MODELS
+        .get(&path, || {
+            ContextModel::open(&path)
+                .map(Arc::new)
+                .inspect(|_| tracing::info!(path = %path.display(), "context model loaded"))
+        })
+        .inspect_err(
+            |error| tracing::warn!(path = %path.display(), %error, "context model unreadable"),
+        )
+        .ok()
+}
+
 /// The record of picks; a missing one is empty. `None` when it is there but
 /// cannot be read, so that it is not written over with picks that lack it.
 pub(crate) fn read_selections(path: &Path) -> Option<Selections> {
@@ -264,7 +284,10 @@ pub(crate) fn stamp(
                 vec![(PathBuf::from(format!("{BUILTIN_PREFIX}{name}")), None)]
             }
         })
-        .chain(std::iter::once(stamped(support_dir.join(MODEL_FILE))))
+        .chain([
+            stamped(support_dir.join(MODEL_FILE)),
+            stamped(support_dir.join(CONTEXT_MODEL_FILE)),
+        ])
         .collect()
 }
 
@@ -353,6 +376,43 @@ mod tests {
         let before = stamp(&dir, None, &dir.join(USER_CUSTOM_FILE));
         fs::write(dir.join(MODEL_FILE), b"").unwrap();
         assert_ne!(stamp(&dir, None, &dir.join(USER_CUSTOM_FILE)), before);
+    }
+
+    #[test]
+    fn a_context_model_is_reloaded_and_a_broken_one_leaves_the_base_alone() {
+        let dir = temp_dir("context-model");
+        fs::write(
+            dir.join(DICTIONARY_DIR).join("a.tsv"),
+            "きしゃ\t汽車\t\t0\nきしゃ\t記者\t\t0",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(MODEL_FILE),
+            kanaemi_bench_support::ranking_model(10),
+        )
+        .unwrap();
+        let base = RankingModel::open(dir.join(MODEL_FILE)).unwrap();
+        let mut weights = vec![0.0; 1024];
+        for i in kanaemi_engine::context_feature_indices("鉄道の", "汽車", 10) {
+            weights[i] = 10.0;
+        }
+        let context = ContextModel::from_weights(&base, 10, weights).unwrap();
+        let before = stamp(&dir, None, &dir.join(USER_CUSTOM_FILE));
+        fs::write(dir.join(CONTEXT_MODEL_FILE), context.to_bytes()).unwrap();
+        assert_ne!(stamp(&dir, None, &dir.join(USER_CUSTOM_FILE)), before);
+        let mut engine = open_engine(&dir, None, &dir.join(USER_CUSTOM_FILE), Access::Full);
+        engine.learn(&Effect::Typed("鉄道の".into()));
+        assert_eq!(engine.convert("きしゃ", None)[0].surface, "汽車");
+        fs::write(dir.join(CONTEXT_MODEL_FILE), b"broken").unwrap();
+        let mut reopened = open_engine(&dir, None, &dir.join(USER_CUSTOM_FILE), Access::Full);
+        reopened.learn(&Effect::Typed("鉄道の".into()));
+        let mut expected = open_engine(&dir, None, &dir.join(USER_CUSTOM_FILE), Access::Full);
+        expected.set_context_model(None);
+        expected.learn(&Effect::Typed("鉄道の".into()));
+        assert_eq!(
+            reopened.convert("きしゃ", None),
+            expected.convert("きしゃ", None)
+        );
     }
 
     #[test]

@@ -13,6 +13,8 @@ pub const FILE_NAME: &str = "config.toml";
 pub const USER_CUSTOM_FILE: &str = "custom.tsv";
 /// The ranking model, trained with the dictionaries; without it the rules rank.
 pub const MODEL_FILE: &str = "ranking.model";
+/// The optional context residual paired with the base ranking model.
+pub const CONTEXT_MODEL_FILE: &str = "ranking-context.model";
 /// The record of which candidates the user picks. It tells what they type,
 /// so only they may read it.
 pub const SELECTIONS_FILE: &str = "selections.tsv";
@@ -61,7 +63,13 @@ pub(crate) fn kept_for_else(path: &Path, dir: &Path, own: &Path) -> bool {
     {
         return true;
     }
-    let files = [FILE_NAME, MODEL_FILE, USER_CUSTOM_FILE, SELECTIONS_FILE];
+    let files = [
+        FILE_NAME,
+        MODEL_FILE,
+        CONTEXT_MODEL_FILE,
+        USER_CUSTOM_FILE,
+        SELECTIONS_FILE,
+    ];
     let folders = [DICTIONARY_DIR, ROMAJI_DIR, FUNCTIONS_DIR];
     files
         .iter()
