@@ -6,8 +6,10 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kanaemi_config::{BUILTIN_PREFIX, DICTIONARY_DIR, MODEL_FILE, binary_name};
-use kanaemi_engine::{MODEL_FORMAT_VERSION, move_into_place, replace_file, text_digest};
+use kanaemi_config::{BUILTIN_PREFIX, CONTEXT_MODEL_FILE, DICTIONARY_DIR, MODEL_FILE, binary_name};
+use kanaemi_engine::{
+    CONTEXT_MODEL_FORMAT_VERSION, MODEL_FORMAT_VERSION, move_into_place, replace_file, text_digest,
+};
 use serde::Deserialize;
 
 use crate::cache::FileCache;
@@ -46,6 +48,8 @@ pub struct Entry {
     pub dictionary: Content,
     /// The ranking model paired with a base dictionary.
     pub model: Option<Model>,
+    /// The context residual paired with the base ranking model.
+    pub context_model: Option<Model>,
 }
 
 /// A dictionary file in an archive.
@@ -123,13 +127,24 @@ impl Entry {
 
     /// Why this app cannot install it, if it cannot.
     pub fn refusal(&self) -> Option<String> {
-        let model = self.model.as_ref()?;
-        (model.format != MODEL_FORMAT_VERSION).then(|| {
-            format!(
-                "並べ替えのモデルの形式の版 {} は読めません。かなえみを新しくしてください",
-                model.format
+        if self.context_model.is_some() && self.model.is_none() {
+            return Some("a context model needs its base ranking model".into());
+        }
+        self.model
+            .iter()
+            .filter(|m| m.format != MODEL_FORMAT_VERSION)
+            .chain(
+                self.context_model
+                    .iter()
+                    .filter(|m| m.format != CONTEXT_MODEL_FORMAT_VERSION),
             )
-        })
+            .next()
+            .map(|model| {
+                format!(
+                    "並べ替えのモデルの形式の版 {} は読めません。かなえみを新しくしてください",
+                    model.format
+                )
+            })
     }
 
     pub fn status(&self, dir: &Path) -> Status {
@@ -140,6 +155,9 @@ impl Entry {
         let current = sha256_of(&text).as_deref() == Some(self.dictionary.sha256.as_str())
             && self.model.as_ref().is_none_or(|model| {
                 sha256_of(&dir.join(MODEL_FILE)).as_deref() == Some(model.sha256.as_str())
+            })
+            && self.context_model.as_ref().is_none_or(|model| {
+                sha256_of(&dir.join(CONTEXT_MODEL_FILE)).as_deref() == Some(model.sha256.as_str())
             });
         if current {
             Status::Current
@@ -181,6 +199,9 @@ impl Entry {
             }
             if let Some(model) = &files.model {
                 replace_file(dir.join(MODEL_FILE), model).map_err(|e| e.to_string())?;
+            }
+            if let Some(model) = &files.context_model {
+                replace_file(dir.join(CONTEXT_MODEL_FILE), model).map_err(|e| e.to_string())?;
             }
             Ok(())
         })();
@@ -226,7 +247,21 @@ impl Entry {
                 Some(bytes)
             }
         };
-        Ok(Unpacked { folder, model })
+        let context_model = match &self.context_model {
+            None => None,
+            Some(model) => {
+                let bytes = read(CONTEXT_MODEL_FILE)?.ok_or_else(|| missing(CONTEXT_MODEL_FILE))?;
+                if hex(&text_digest(&bytes)) != model.sha256 {
+                    return Err(mismatch(CONTEXT_MODEL_FILE));
+                }
+                Some(bytes)
+            }
+        };
+        Ok(Unpacked {
+            folder,
+            model,
+            context_model,
+        })
     }
 }
 
@@ -234,6 +269,7 @@ struct Unpacked {
     /// The files that go into the dictionary's folder, by name.
     folder: Vec<(String, Vec<u8>)>,
     model: Option<Vec<u8>>,
+    context_model: Option<Vec<u8>>,
 }
 
 fn hex(digest: &[u8]) -> String {
@@ -354,6 +390,7 @@ mod tests {
                 size: text.len() as u64,
                 sha256: hex(&text_digest(text)),
             },
+            context_model: None,
             model: model.map(|m| Model {
                 format: MODEL_FORMAT_VERSION,
                 sha256: hex(&text_digest(m)),
@@ -380,6 +417,120 @@ mod tests {
             ("base/LICENSE", b"CC BY 4.0"),
             ("base/ranking.model", model),
         ])
+    }
+
+    struct TestSink;
+    impl kanaemi_engine::LineSink for TestSink {
+        fn append(&mut self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[ignore = "requires KANAEMI_RELEASE_CATALOG, KANAEMI_RELEASE_BASE_ZIP and KANAEMI_RELEASE_BENCHMARK"]
+    fn a_released_base_archive_installs_and_uses_its_context_model() {
+        use kanaemi_core::{Converter, Effect};
+        use kanaemi_engine::{ContextModel, Engine, RankingModel, Slot, TextDictionary};
+        use std::sync::Arc;
+        let catalog = Catalog::parse(
+            &fs::read(std::env::var_os("KANAEMI_RELEASE_CATALOG").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let base = catalog.dictionaries.iter().find(|e| e.base).unwrap();
+        let archive = fs::read(std::env::var_os("KANAEMI_RELEASE_BASE_ZIP").unwrap()).unwrap();
+        let dir = temp_dir("released-base");
+        base.install(&dir, &archive).unwrap();
+        assert_eq!(base.status(&dir), Status::Current);
+        let model = Arc::new(RankingModel::open(dir.join(MODEL_FILE)).unwrap());
+        let context = Arc::new(ContextModel::open(dir.join(CONTEXT_MODEL_FILE)).unwrap());
+        assert!(context.is_for(&model));
+        let dictionary =
+            TextDictionary::parse(fs::read(base.folder(&dir).join(&base.dictionary.file)).unwrap())
+                .0;
+        let mut engine = Engine::new(
+            [Slot::Dictionary(Box::new(dictionary))],
+            TextDictionary::default(),
+            TestSink,
+        );
+        engine.set_model(Some(model));
+        let questions =
+            fs::read_to_string(std::env::var_os("KANAEMI_RELEASE_BENCHMARK").unwrap()).unwrap();
+        let question: serde_json::Value = questions
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .find(|r| r["id"] == "wikipedia-111636300-2-11")
+            .unwrap();
+        for token in question["skk"]["context"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(question["skk"]["left"].as_array().unwrap())
+        {
+            if let Some(reading) = token["y"].as_str() {
+                let okuri = token["o"].as_str().unwrap_or("");
+                let reading = if okuri.is_empty() {
+                    reading.to_owned()
+                } else {
+                    format!("{}{}", &reading[..reading.len() - 1], okuri)
+                };
+                engine.learn(&Effect::Committed {
+                    reading,
+                    okurigana: (!okuri.is_empty()).then(|| okuri.to_owned()),
+                    surface: format!("{}{}", token["s"].as_str().unwrap(), okuri),
+                });
+            }
+        }
+        engine.learn(&Effect::Typed(format!(
+            "{}{}",
+            question["context"].as_str().unwrap(),
+            question["left"].as_str().unwrap()
+        )));
+        let reading = question["reading"].as_str().unwrap();
+        let expected = question["answer"].as_str().unwrap();
+        let okuri = question["skk"]["okuri"].as_str().filter(|o| !o.is_empty());
+        assert_ne!(engine.convert(reading, okuri)[0].surface, expected);
+        engine.set_context_model(Some(context));
+        assert_eq!(engine.convert(reading, okuri)[0].surface, expected);
+        let explanation = engine.explain(reading, okuri);
+        assert!(explanation.candidates.iter().any(|c|matches!(&c.score, kanaemi_engine::Score::Model{features,..} if features.iter().any(|(f,w)| f=="context" && *w!=0.0))));
+    }
+
+    #[test]
+    fn installing_a_context_model_checks_its_hash_and_tracks_its_status() {
+        let dir = temp_dir("context-install");
+        let model = model_bytes();
+        let model_path = dir.join("base.model");
+        fs::write(&model_path, &model).unwrap();
+        let base_model = kanaemi_engine::RankingModel::open(&model_path).unwrap();
+        let context = kanaemi_engine::ContextModel::from_weights(&base_model, 10, vec![0.5; 1024])
+            .unwrap()
+            .to_bytes();
+        let mut base = entry("base", BASE, Some(&model));
+        base.context_model = Some(Model {
+            format: 1,
+            sha256: hex(&text_digest(&context)),
+        });
+        let packed = |bytes: &[u8]| {
+            archive(&[
+                ("base/kanaemi-base.tsv", BASE.as_bytes()),
+                ("base/NOTICE", b"notice"),
+                ("base/LICENSE", b"CC BY 4.0"),
+                ("base/ranking.model", &model),
+                ("base/ranking-context.model", bytes),
+            ])
+        };
+        assert!(base.install(&dir, &packed(b"broken")).is_err());
+        assert!(!dir.join(MODEL_FILE).exists());
+        base.install(&dir, &packed(&context)).unwrap();
+        assert_eq!(
+            fs::read(dir.join(kanaemi_config::CONTEXT_MODEL_FILE)).unwrap(),
+            context
+        );
+        assert_eq!(base.status(&dir), Status::Current);
+        fs::remove_file(dir.join(kanaemi_config::CONTEXT_MODEL_FILE)).unwrap();
+        assert_eq!(base.status(&dir), Status::Outdated);
+        base.context_model.as_mut().unwrap().format = 2;
+        assert!(base.refusal().is_some());
     }
 
     #[test]

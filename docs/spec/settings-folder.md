@@ -17,6 +17,7 @@ IME と設定アプリが読み書きするファイルを置くフォルダ。
 | `dictionaries/` | 辞書のファイル。中にフォルダを作ってもよい |
 | `romaji/` | [ローマ字の表](romaji-table.md) のファイル |
 | `functions/` | [利用者の関数](functions.md#利用者の関数) の Luau のファイル |
+| `ranking-context.model` | [文脈補正モデル](ranking-model.md#文脈補正のファイル)（なくてもよい） |
 | `ranking.model` | [並べ替えのモデル](ranking-model.md)（なくてもよい） |
 | `selections.tsv` | [よく選ぶ候補](conversion.md#よく選ぶ候補) の記録（IME が作る。[設定ファイル](settings.md#打った語を含むファイルの場所) で、ほかの場所に置ける） |
 
