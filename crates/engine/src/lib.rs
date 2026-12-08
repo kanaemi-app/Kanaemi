@@ -5,6 +5,7 @@
 
 mod binary_dictionary;
 mod conjugation;
+mod context_ranking;
 mod dictionary;
 mod engine;
 mod explain;
@@ -24,6 +25,7 @@ mod user_words;
 
 pub use binary_dictionary::*;
 pub use conjugation::*;
+pub use context_ranking::*;
 pub use dictionary::*;
 pub use engine::*;
 pub use explain::*;

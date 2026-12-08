@@ -11,8 +11,8 @@ use crate::numeric::{Numbers, takes_kana};
 use crate::placeholder::{Functions, OPEN, fill, fill_all};
 use crate::registration::placeholder_registration;
 use crate::{
-    CONTEXT_CHARS, CandidateFacts, ConjugationTable, Dictionary, DropReason, Explained,
-    Explanation, HISTORY_LEN, ItemLine, LineSink, LookupKey, MAX_SUFFIX_KANA, OkuriHead,
+    CONTEXT_CHARS, CandidateFacts, ConjugationTable, ContextModel, Dictionary, DropReason,
+    Explained, Explanation, HISTORY_LEN, ItemLine, LineSink, LookupKey, MAX_SUFFIX_KANA, OkuriHead,
     OriginItem, RankingInput, RankingModel, RuleGroup, Score, Selections, TextDictionary,
     UserCustom, WriteError, nfc, okuri_row,
 };
@@ -119,6 +119,7 @@ pub struct Engine {
     user_name: Option<String>,
     field: FieldSession,
     model: Option<Arc<RankingModel>>,
+    context_model: Option<Arc<ContextModel>>,
     /// Whether `model` ranks: off, the rules rank as without one. A cell,
     /// as the core toggles it through the converter it holds.
     model_enabled: Cell<bool>,
@@ -188,6 +189,7 @@ impl Engine {
             user_name: None,
             field: FieldSession::default(),
             model: None,
+            context_model: None,
             model_enabled: Cell::new(true),
             selections: Selections::default(),
             selections_changed: false,
@@ -196,6 +198,11 @@ impl Engine {
             last: RefCell::new(None),
             committed: None,
         }
+    }
+
+    /// Uses a residual only with the base model it was trained against.
+    pub fn set_context_model(&mut self, model: Option<Arc<ContextModel>>) {
+        self.context_model = model;
     }
 
     /// Ranks with `model` from now on; without one, by the rules alone. The
@@ -642,12 +649,23 @@ impl Engine {
         let tie = |a: &Found, b: &Found| key(a).cmp(&key(b));
         if let Some(model) = self.ranking_model() {
             let input = self.field.input(reading);
+            let context_model = self.context_model.as_ref().filter(|m| m.is_for(model));
+            let context_features = context_model.map(|m| m.prepare(input.context));
             let mut scored: Vec<(f32, Found)> = all
                 .into_iter()
                 .map(|f| {
-                    let total = model.score_candidate(&input, &f.facts);
+                    let residual = context_model.map_or(0.0, |m| {
+                        m.score_prepared(
+                            context_features.as_deref().unwrap_or_default(),
+                            f.facts.recorded(reading).1,
+                        )
+                    });
+                    let total = model.score_candidate(&input, &f.facts) + residual;
                     if let Some(t) = trace.as_deref_mut() {
-                        let features = model.features(&input, &f.facts);
+                        let mut features = model.features(&input, &f.facts);
+                        if context_model.is_some() {
+                            features.push(("context".into(), residual));
+                        }
                         t.note(&f.facts.surface).score = Some(Score::Model { total, features });
                     }
                     (total, f)

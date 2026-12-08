@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// How much of the field's committed text a conversion looks back on.
-pub const CONTEXT_CHARS: usize = 16;
+pub const CONTEXT_CHARS: usize = 32;
 /// How many commits the history keeps, and the model counts within.
 pub const HISTORY_LEN: usize = 300;
 
@@ -232,6 +232,7 @@ pub enum ModelError {
 
 /// A linear model scoring candidates by their features.
 pub struct RankingModel {
+    fingerprint: u64,
     bits: u8,
     weights: Weights,
 }
@@ -250,7 +251,7 @@ impl RankingModel {
         Self::from_bytes(bytes)
     }
 
-    fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, ModelError> {
+    pub(crate) fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, ModelError> {
         let b = bytes.as_ref();
         if b.len() < HEADER_LEN || &b[..8] != MAGIC {
             return Err(ModelError::Magic);
@@ -295,7 +296,10 @@ impl RankingModel {
                 weights: body.iter().map(|&w| w as i8).collect(),
             },
         };
-        Self::new(bits, weights)
+        Self::new(bits, weights).map(|mut model| {
+            model.fingerprint = xxhash_rust::xxh3::xxh3_64(b);
+            model
+        })
     }
 
     /// A model of `2^bits` weights, each a finite number.
@@ -313,7 +317,11 @@ impl RankingModel {
         if !finite {
             return Err(ModelError::Malformed("a weight is not a finite number"));
         }
-        Ok(Self { bits, weights })
+        Ok(Self {
+            bits,
+            weights,
+            fingerprint: 0,
+        })
     }
 
     #[cfg(test)]
@@ -337,6 +345,11 @@ impl RankingModel {
         out.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&body).to_le_bytes());
         out.extend_from_slice(&body);
         out
+    }
+
+    /// XXH3-64 of the complete, validated model file.
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
     }
 
     fn weight(&self, index: usize) -> f32 {
