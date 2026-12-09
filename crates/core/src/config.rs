@@ -393,8 +393,10 @@ impl Default for Bindings {
             key(Key::F(10), plain, CommitForm(crate::Form::Alphanumeric)),
         ];
         // Shift taps and the JIS keys switch modes: left, 英数 and 無変換 to
-        // ABC, right, かな and 変換 to kana. While typing, 変換 and 無変換 do
-        // what Windows IMEs make them do there.
+        // ABC, right, かな and 変換 to kana. 英数 and かな are bound in their
+        // own modes too, or the host would pass their characters on to the
+        // application. While typing, 変換 and 無変換 do what Windows IMEs make
+        // them do there.
         let to_abc = [tap(Key::ShiftLeft, Abc), key(Key::Eisu, plain, Abc)];
         let to_kana = [tap(Key::ShiftRight, Kana), key(Key::Kana, plain, Kana)];
         let off = key(Key::Muhenkan, plain, Abc);
@@ -484,12 +486,13 @@ impl Default for Bindings {
             kana: [
                 &to_abc[..],
                 &[off],
+                &[key(Key::Kana, plain, Kana)],
                 &[begin],
                 &[key(Key::Backspace, shift, UndoCommit)],
                 &[reread],
             ]
             .concat(),
-            abc: [&to_kana[..], &[on]].concat(),
+            abc: [&to_kana[..], &[on], &[key(Key::Eisu, plain, Abc)]].concat(),
             application: default_remaps(Os::RUNNING),
         }
     }
