@@ -300,6 +300,38 @@ pub fn key_to_send(chord: Chord) -> Option<(u32, u32)> {
     Some((*keyval, state))
 }
 
+/// The evdev codes of the keys the core can send, by keysym.
+const EVDEV: [(u32, u32); 18] = [
+    (0xff08, 14),
+    (0xff09, 15),
+    (0xff0d, 28),
+    (0xff1b, 1),
+    (0x0020, 57),
+    (0xffff, 111),
+    (0xff51, 105),
+    (0xff52, 103),
+    (0xff53, 106),
+    (0xff54, 108),
+    (0xff50, 102),
+    (0xff57, 107),
+    (0xff55, 104),
+    (0xff56, 109),
+    (0xff23, 92),
+    (0xff22, 94),
+    (0xff27, 93),
+    (0xff2a, 85),
+];
+
+/// The evdev code of the key that types `keyval`, or 0 for none. GNOME
+/// Shell on Wayland hands a forwarded key to the application by its code,
+/// so a key forwarded with 0 does nothing there.
+pub fn keycode(keyval: u32) -> u32 {
+    EVDEV
+        .iter()
+        .find(|(sym, _)| *sym == keyval)
+        .map_or(0, |(_, code)| *code)
+}
+
 /// The keysym and modifier state of each Backspace that erases `text` just
 /// before the caret.
 pub fn erasing(text: &str) -> impl Iterator<Item = (u32, u32)> {
@@ -583,6 +615,43 @@ mod tests {
         assert_eq!(send(Key::Backspace, false), Some((0xff08, 0)));
         assert_eq!(send(Key::Left, true), Some((0xff51, CONTROL_MASK)));
         assert_eq!(send(Key::Char('a'), false), None);
+    }
+
+    #[test]
+    fn the_keys_the_core_sends_have_evdev_codes() {
+        let sent = [
+            (Key::Backspace, 14),
+            (Key::Tab, 15),
+            (Key::Enter, 28),
+            (Key::Esc, 1),
+            (Key::Space, 57),
+            (Key::Delete, 111),
+            (Key::Left, 105),
+            (Key::Up, 103),
+            (Key::Right, 106),
+            (Key::Down, 108),
+            (Key::Home, 102),
+            (Key::End, 107),
+            (Key::PageUp, 104),
+            (Key::PageDown, 109),
+            (Key::Henkan, 92),
+            (Key::Muhenkan, 94),
+            (Key::Kana, 93),
+            (Key::ZenkakuHankaku, 85),
+        ];
+        for (key, code) in sent {
+            let chord = Chord {
+                key,
+                mods: Modifiers::default(),
+            };
+            let (keyval, _) = key_to_send(chord).unwrap();
+            assert_eq!(keycode(keyval), code, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_keysym_with_no_key_of_its_own_has_no_keycode() {
+        assert_eq!(keycode(u32::from('a')), 0);
     }
 
     #[test]

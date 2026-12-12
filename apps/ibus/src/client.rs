@@ -34,6 +34,15 @@ pub fn program(client: &str) -> Option<&str> {
     }
 }
 
+/// Whether `client` (`FocusInId`) hands a forwarded key on by its code, so
+/// the key must carry one: GNOME Shell does, for the Wayland applications
+/// it serves and its own entries. GTK's input modules find the code from
+/// the keysym themselves when it is 0, and do so by the keymap in use, which
+/// a code sent here may not match.
+pub fn reads_keys_by_code(client: &str) -> bool {
+    client == "gnome-shell"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,5 +74,14 @@ mod tests {
         assert_eq!(program("xim"), None);
         assert_eq!(program("gnome-shell"), None);
         assert_eq!(program("fake"), None);
+    }
+
+    #[test]
+    fn only_gnome_shell_reads_a_forwarded_key_by_its_code() {
+        assert!(reads_keys_by_code("gnome-shell"));
+        assert!(!reads_keys_by_code("gtk3-im:gnome-terminal-server"));
+        assert!(!reads_keys_by_code("gtk4-im:ghostty"));
+        assert!(!reads_keys_by_code("xim"));
+        assert!(!reads_keys_by_code(""));
     }
 }

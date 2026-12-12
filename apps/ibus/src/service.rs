@@ -35,6 +35,8 @@ struct Context {
     field: Field,
     password: bool,
     private: bool,
+    /// Whether the client reads a forwarded key by its code.
+    keys_by_code: bool,
 }
 
 /// Everything the engines share, on the thread that owns it.
@@ -70,6 +72,7 @@ impl Shell {
             field: kanaemi_linux::new_field(&self.profile),
             password: false,
             private: false,
+            keys_by_code: false,
         };
         self.contexts.insert(id, context);
     }
@@ -98,9 +101,13 @@ impl Shell {
         self.handle(id, Event::FocusIn { password })
     }
 
-    fn set_application(&mut self, id: u32, program: &str) {
+    fn set_client(&mut self, id: u32, client: &str) {
         if let Some(context) = self.contexts.get_mut(&id) {
+            // The one engine moves between fields: one naming no program is
+            // in none, not in the one before.
+            let program = client::program(client).unwrap_or_default();
             context.field.set_application(program);
+            context.keys_by_code = client::reads_keys_by_code(client);
         }
     }
 
@@ -132,11 +139,13 @@ impl Shell {
     /// events were handled in, whoever sent them. Whether the key was used.
     fn tell(&self, id: u32, reply: Reply) -> bool {
         if let Some(connection) = &self.connection {
+            let keys_by_code = self.contexts.get(&id).is_some_and(|c| c.keys_by_code);
             zbus::block_on(emit(
                 connection,
                 &engine_path(id),
                 reply.signals,
                 self.indicator,
+                keys_by_code,
             ));
         }
         reply.consumed
@@ -239,6 +248,7 @@ async fn emit(
     path: &ObjectPath<'_>,
     signals: Vec<Signal>,
     indicator: bool,
+    keys_by_code: bool,
 ) {
     for signal in signals {
         let sent = match signal {
@@ -300,14 +310,16 @@ async fn emit(
             Signal::Erase(text) => {
                 let mut sent = Ok(());
                 for (keyval, state) in keys::erasing(&text) {
-                    sent = forward(connection, path, keyval, state).await;
+                    sent = forward(connection, path, keyval, state, keys_by_code).await;
                     if sent.is_err() {
                         break;
                     }
                 }
                 sent
             }
-            Signal::Forward(keyval, state) => forward(connection, path, keyval, state).await,
+            Signal::Forward(keyval, state) => {
+                forward(connection, path, keyval, state, keys_by_code).await
+            }
             Signal::Indicator(mode) => {
                 let label = ibus::text(reply::mode_label(mode));
                 let shown = send(connection, path, "UpdateAuxiliaryText", &(label, true)).await;
@@ -321,15 +333,18 @@ async fn emit(
     }
 }
 
-/// Presses and lets go of a key in the application.
+/// Presses and lets go of a key in the application, with its code when the
+/// client reads keys by it; otherwise 0, and the client finds the code.
 async fn forward(
     connection: &Connection,
     path: &ObjectPath<'_>,
     keyval: u32,
     state: u32,
+    by_code: bool,
 ) -> zbus::Result<()> {
-    let press = (keyval, 0u32, state);
-    let release = (keyval, 0u32, state | RELEASE_MASK);
+    let keycode = if by_code { keys::keycode(keyval) } else { 0 };
+    let press = (keyval, keycode, state);
+    let release = (keyval, keycode, state | RELEASE_MASK);
     send(connection, path, "ForwardKeyEvent", &press).await?;
     send(connection, path, "ForwardKeyEvent", &release).await
 }
@@ -458,12 +473,9 @@ impl Engine {
     }
 
     async fn focus_in_id(&self, _object_path: &str, client: &str) {
-        // The one engine moves between fields: one naming no program is in
-        // none, not in the one before.
         let id = self.id;
-        let program = client::program(client).unwrap_or_default().to_owned();
-        self.shell
-            .ask(move |shell| shell.set_application(id, &program));
+        let client = client.to_owned();
+        self.shell.ask(move |shell| shell.set_client(id, &client));
         self.focus_in().await;
     }
 
