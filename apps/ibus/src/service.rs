@@ -95,6 +95,10 @@ impl Shell {
     }
 
     fn key(&mut self, id: u32, keyval: u32, keycode: u32, state: u32) -> Reply {
+        self.codes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe(keyval, keycode);
         let time_ms = self.started.elapsed().as_millis() as u64;
         match self.keys.translate(keyval, keycode, state, time_ms) {
             Some(key) => self.handle(id, Event::Key(key)),
@@ -102,10 +106,20 @@ impl Shell {
         }
     }
 
+    /// Keys typed while no field had the focus never reached the engine, and
+    /// one of them may have switched the layout.
     fn focus_in(&mut self, id: u32) -> Reply {
+        self.forget_layout();
         self.focused = Some(id);
         let password = self.contexts.get(&id).is_some_and(|c| c.password);
         self.handle(id, Event::FocusIn { password })
+    }
+
+    fn forget_layout(&mut self) {
+        self.codes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .forget_layout();
     }
 
     fn set_client(&mut self, id: u32, client: &str) {
@@ -508,7 +522,11 @@ impl Engine {
         self.handle(Event::Flush);
     }
 
-    async fn enable(&self) {}
+    /// While the engine was off, another input source may have switched the
+    /// layout without a key the engine saw.
+    async fn enable(&self) {
+        self.shell.ask(|shell| shell.forget_layout());
+    }
 
     async fn disable(&self) {
         self.handle(Event::Flush);
