@@ -2834,6 +2834,7 @@ dependencies = [
  "kanaemi-runtime",
  "serde",
  "tracing",
+ "wayland-client",
  "zbus",
  "zvariant",
 ]
