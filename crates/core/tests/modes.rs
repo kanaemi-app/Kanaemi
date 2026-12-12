@@ -231,17 +231,21 @@ fn cmd_keys_pass_on_when_nothing_is_being_typed() {
 fn jis_eisu_and_kana_keys_act_like_the_shift_taps() {
     let mut t = T::new();
     let out = t.key(Key::Kana);
+    assert!(out.consumed);
     assert_eq!((out.mode, out.preedit.as_str()), (Mode::Kana, ""));
-    assert_eq!(
-        t.key(Key::Kana).preedit,
-        "",
-        "a second かな key does nothing either"
-    );
+    let out = t.key(Key::Kana);
+    assert!(out.consumed, "a second かな key stays in kana mode");
+    assert_eq!(out.preedit, "");
     t.ch(';');
     t.typ("kanji");
     let out = t.key(Key::Eisu);
+    assert!(out.consumed);
     assert_eq!(out.commit.as_deref(), Some("かんじ"));
     assert_eq!(out.mode, Mode::Abc);
+    assert!(
+        t.key(Key::Eisu).consumed,
+        "a second 英数 key stays in ABC mode"
+    );
 }
 
 #[test]

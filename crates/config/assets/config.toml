@@ -241,6 +241,7 @@
 #"left-shift#tap" = "@abc"
 #"eisu" = "@abc"
 #"muhenkan" = "@abc"
+#"kana" = "@kana"
 #";" = "@begin"
 #"shift+backspace" = "@undo-commit"
 #"ctrl+;" = "@reread-kana"
@@ -250,6 +251,7 @@
 #"right-shift#tap" = "@kana"
 #"kana" = "@kana"
 #"henkan" = "@kana"
+#"eisu" = "@abc"
 
 # ふだん（変換中の文字がないとき）。押したキーを、書いたキーに置き換えてアプリに送る。扱うキーは、文字や F キーでない、名前のあるキーだけ。
 #[keys.application]
