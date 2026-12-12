@@ -10,8 +10,11 @@
 
 mod client;
 mod ibus;
+mod keymap;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod service;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wayland;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn main() {

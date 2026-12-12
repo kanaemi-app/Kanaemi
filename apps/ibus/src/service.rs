@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use kanaemi_core::Event;
@@ -24,6 +24,8 @@ use zbus::{Connection, interface};
 
 use crate::client;
 use crate::ibus::{self, Property};
+use crate::keymap::Codes;
+use crate::wayland;
 
 /// The bus name ibus-daemon expects, as the component file gives it.
 const BUS_NAME: &str = "org.freedesktop.IBus.Kanaemi";
@@ -51,11 +53,15 @@ struct Shell {
     indicator: bool,
     /// The IBus bus, once connected.
     connection: Option<Connection>,
+    /// The codes of the keys sent, as the compositor's keymap places them.
+    codes: Arc<Mutex<Codes>>,
 }
 
 impl Shell {
     fn new(dir: PathBuf) -> Self {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let codes = Arc::default();
+        wayland::follow(Arc::clone(&codes));
         Self {
             profile: Profile::open(dir),
             contexts: HashMap::new(),
@@ -64,6 +70,7 @@ impl Shell {
             started: Instant::now(),
             indicator: client::shows_indicator(&desktop),
             connection: None,
+            codes,
         }
     }
 
@@ -139,13 +146,22 @@ impl Shell {
     /// events were handled in, whoever sent them. Whether the key was used.
     fn tell(&self, id: u32, reply: Reply) -> bool {
         if let Some(connection) = &self.connection {
-            let keys_by_code = self.contexts.get(&id).is_some_and(|c| c.keys_by_code);
+            let codes = self
+                .contexts
+                .get(&id)
+                .is_some_and(|c| c.keys_by_code)
+                .then(|| {
+                    self.codes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone()
+                });
             zbus::block_on(emit(
                 connection,
                 &engine_path(id),
                 reply.signals,
                 self.indicator,
-                keys_by_code,
+                codes.as_ref(),
             ));
         }
         reply.consumed
@@ -248,7 +264,7 @@ async fn emit(
     path: &ObjectPath<'_>,
     signals: Vec<Signal>,
     indicator: bool,
-    keys_by_code: bool,
+    codes: Option<&Codes>,
 ) {
     for signal in signals {
         let sent = match signal {
@@ -310,16 +326,14 @@ async fn emit(
             Signal::Erase(text) => {
                 let mut sent = Ok(());
                 for (keyval, state) in keys::erasing(&text) {
-                    sent = forward(connection, path, keyval, state, keys_by_code).await;
+                    sent = forward(connection, path, keyval, state, codes).await;
                     if sent.is_err() {
                         break;
                     }
                 }
                 sent
             }
-            Signal::Forward(keyval, state) => {
-                forward(connection, path, keyval, state, keys_by_code).await
-            }
+            Signal::Forward(keyval, state) => forward(connection, path, keyval, state, codes).await,
             Signal::Indicator(mode) => {
                 let label = ibus::text(reply::mode_label(mode));
                 let shown = send(connection, path, "UpdateAuxiliaryText", &(label, true)).await;
@@ -333,16 +347,17 @@ async fn emit(
     }
 }
 
-/// Presses and lets go of a key in the application, with its code when the
-/// client reads keys by it; otherwise 0, and the client finds the code.
+/// Presses and lets go of a key in the application, with its code by
+/// `codes` when the client reads keys by it; otherwise 0, and the client
+/// finds the code.
 async fn forward(
     connection: &Connection,
     path: &ObjectPath<'_>,
     keyval: u32,
     state: u32,
-    by_code: bool,
+    codes: Option<&Codes>,
 ) -> zbus::Result<()> {
-    let keycode = if by_code { keys::keycode(keyval) } else { 0 };
+    let keycode = codes.map_or(0, |codes| codes.get(keyval));
     let press = (keyval, keycode, state);
     let release = (keyval, keycode, state | RELEASE_MASK);
     send(connection, path, "ForwardKeyEvent", &press).await?;
