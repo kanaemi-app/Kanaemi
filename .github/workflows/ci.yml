@@ -50,7 +50,7 @@ jobs:
       # just runs the recipes with the runner's Git Bash. install-action fetches
       # just's released binary, where Chocolatey spends half a minute on its
       # own setup.
-      - uses: taiki-e/install-action@v2.87.26
+      - uses: taiki-e/install-action@v2.91.0
         if: runner.os == 'Windows'
         with:
           tool: just
