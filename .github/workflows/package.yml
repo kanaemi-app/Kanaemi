@@ -6,12 +6,8 @@ name: Package
 # each with a description of it (FILE.json), as workflow artifacts named
 # package-*, for the caller to use or discard.
 #
-# Run on its own, it proves the installers still build: on every commit to
-# main, and on a pull request only when it touches what the installers depend
-# on beyond the Rust sources. Those sources are compiled on every OS by
-# ci.yml, and nothing in them depends on the CPU architecture; the
-# architectures only these jobs build (ARM64, and x86 on Windows) differ by
-# the dependencies, their features and the build scripts.
+# Routine runs build Linux packages; native installers run manually or on a
+# release. Cross-linking macOS Rust code is covered by ci.yml.
 on:
   push:
     branches: [main]
@@ -25,6 +21,7 @@ on:
       - rust-toolchain.toml
       - .cargo/**
       - .github/**
+  workflow_dispatch:
   workflow_call:
     inputs:
       # Signs the macOS app by the release identity, kept in the secrets of
@@ -93,6 +90,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     environment: ${{ inputs.sign && 'release' || '' }}
     steps:
@@ -128,6 +126,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

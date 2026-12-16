@@ -80,3 +80,8 @@ package-windows:
 
 # Everything CI runs.
 ci: fmt-check lint test
+
+# Compile and link macOS Rust code and tests, without executing them.
+# Fcitx5 and Windows shared libraries do not ship on macOS.
+darwin:
+    cargo zigbuild --locked --workspace --all-targets --target aarch64-apple-darwin --exclude kanaemi-fcitx5 --exclude kanaemi-windows

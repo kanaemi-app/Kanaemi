@@ -1,0 +1,86 @@
+name: Native verification
+
+# Explicit runtime tests; routine CI compiles Darwin on Linux.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32.1.1
+        if: runner.os != 'Windows'
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      # The store the development shell comes from, as the files that pin it
+      # describe it. Only an exact match is restored, so the store never
+      # carries what an older pin left behind, and only main saves, as for
+      # Rust below.
+      - uses: nix-community/cache-nix-action@v7.0.2
+        if: runner.os != 'Windows'
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'rust-toolchain.toml') }}
+          save: ${{ github.ref == 'refs/heads/main' }}
+      # The same tools as local development (flake.nix), kept for the steps below.
+      - uses: nicknovitski/nix-develop@v1.2.1
+        if: runner.os != 'Windows'
+      # Nix does not run on Windows: rustup reads rust-toolchain.toml, and
+      # just runs the recipes with the runner's Git Bash. install-action fetches
+      # just's released binary, where Chocolatey spends half a minute on its
+      # own setup.
+      - uses: taiki-e/install-action@v2.91.3
+        if: runner.os == 'Windows'
+        with:
+          tool: just
+      # Keyed by what picks the C and C++ compilers too, since cc does not
+      # rebuild their objects (Luau) when those change: flake.lock pins the
+      # development shell's, and the runner image provides Windows'. rust-cache
+      # itself adds rustc's version and the CC*, CXX* and CFLAGS* variables,
+      # so it comes after the development shell. Only main saves, so pull
+      # requests cannot evict the caches each other start from.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ hashFiles('flake.lock') }}
+          env-vars: ${{ runner.os == 'Windows' && 'ImageOS ImageVersion' || '' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The same gate as local development (justfile).
+      - run: just ci
+        env:
+          CI: "1"
+
+  # The package flake.nix gives, built from the archive GitHub serves, which
+  # is the source an install of github:kanaemi-app/kanaemi fetches. Builds on
+  # main are pushed to the binary cache the flake names, so those installs
+  # fetch it instead of building; the token is handed over on main alone, so a
+  # pull request's build never reaches what users download.
+
+  windows-arm-release:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # As for the installers (package.yml): the runner image's compilers
+      # build the C and C++ objects (Luau), so its version keys the cache, and
+      # only main saves.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          env-vars: ImageOS ImageVersion
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --release -p kanaemi-functions -p kanaemi-runtime -p kanaemi-windows

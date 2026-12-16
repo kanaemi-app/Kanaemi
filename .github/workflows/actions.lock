@@ -6,10 +6,18 @@ workflows:
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'cachix/install-nix-action@v31.11.1'
+        - 'cachix/install-nix-action@v32.1.1'
         - 'nicknovitski/nix-develop@v1.2.1'
         - 'nix-community/cache-nix-action@v7.0.2'
         - 'swatinem/rust-cache@v2.9.2'
-        - 'taiki-e/install-action@v2.91.0'
+        - 'swatinem/rust-cache@v2.9.3'
+    '.github/workflows/native.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v32.1.1'
+        - 'nicknovitski/nix-develop@v1.2.1'
+        - 'nix-community/cache-nix-action@v7.0.2'
+        - 'swatinem/rust-cache@v2.9.3'
+        - 'taiki-e/install-action@v2.91.3'
     '.github/workflows/package.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.1'
@@ -37,6 +45,11 @@ dependencies:
         commit: 'sha1-13d8dd58da0234aa297dedd986986ccb8e7f3e24'
         owner_id: 36824654
         repo_id: 212301524
+    'cachix/install-nix-action@v32.1.1':
+        ref: 'v32.1.1'
+        commit: 'sha1-f0447bf06aa65bf41cbcb8dc59be1676534b620c'
+        owner_id: 36824654
+        repo_id: 212301524
     'nicknovitski/nix-develop@v1.2.1':
         ref: 'v1.2.1'
         commit: 'sha1-9be7cfb4b10451d3390a75dc18ad0465bed4932a'
@@ -52,8 +65,13 @@ dependencies:
         commit: 'sha1-6323deb102c322ba6fcbdcafc7e3dddab59af2b6'
         owner_id: 580492
         repo_id: 298565987
-    'taiki-e/install-action@v2.91.0':
-        ref: 'v2.91.0'
-        commit: 'sha1-6b1983e84476c97f6b18dcdbcd440e2c7b9cb579'
+    'swatinem/rust-cache@v2.9.3':
+        ref: 'v2.9.3'
+        commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
+        owner_id: 580492
+        repo_id: 298565987
+    'taiki-e/install-action@v2.91.3':
+        ref: 'v2.91.3'
+        commit: 'sha1-501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c'
         owner_id: 43724913
         repo_id: 442947557
