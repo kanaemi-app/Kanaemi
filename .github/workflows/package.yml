@@ -144,6 +144,11 @@ jobs:
         with:
           env-vars: ImageOS ImageVersion
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # MSVC ARM64 has miscompiled optimized Luau before: execute the exact
+      # release-mode tests before making an installer on this architecture.
+      - name: Test optimized Windows ARM64 runtime
+        if: runner.arch == 'ARM64'
+        run: cargo test --release -p kanaemi-functions -p kanaemi-runtime -p kanaemi-windows
       - run: dotnet tool install --global wix --version 5.0.2
       - run: apps/windows/package.ps1
         shell: pwsh
