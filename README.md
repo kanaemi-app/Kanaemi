@@ -117,3 +117,10 @@ just install-windows # Windows の入力方式を入れる（管理者のシェ�
 ## ライセンス
 
 Kanaemi のソフトウェアは [MIT ライセンス](LICENSE) です。Kanaemi の名前とロゴは、[商標ポリシー](https://github.com/kanaemi-app/kanaemi-brand/blob/main/TRADEMARKS.ja.md) に従って使えます。ロゴは [kanaemi-brand](https://github.com/kanaemi-app/kanaemi-brand) にあります。
+
+通常の CI は Linux で `just ci` と Linux パッケージを検証します。
+`nix develop .#cross -c just darwin` は macOS の Rust コードとテストを
+クロスコンパイル・リンクします（実行はしません）。macOS／Windows の
+実行テストは **Native verification**、各 OS のインストーラー作成は
+**Package** ワークフローを手動で実行できます。リリースは従来どおり
+全対象をパッケージ化します。ネイティブ検証の定期実行は行いません。
