@@ -111,6 +111,122 @@ fn replaced_holds_only_the_new_bytes(replace: fn(&std::path::Path, &str) -> io::
     assert_eq!(beside, 0, "no partial file is left");
 }
 
+/// Two new folders, the first for links and the second for what they point
+/// to, as a settings folder whose file links into a repository.
+#[cfg(unix)]
+fn link_and_target_folders() -> (std::path::PathBuf, std::path::PathBuf) {
+    let links = temp_path("links");
+    let targets = temp_path("targets");
+    fs::create_dir(&links).unwrap();
+    fs::create_dir(&targets).unwrap();
+    (links, targets)
+}
+
+#[cfg(unix)]
+fn is_link(path: impl AsRef<std::path::Path>) -> bool {
+    fs::symlink_metadata(path).unwrap().is_symlink()
+}
+
+#[cfg(unix)]
+fn names_in(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_through_a_symlink_writes_the_file_it_points_to_and_keeps_the_link() {
+    let replaces: [fn(&std::path::Path, &str) -> io::Result<()>; 2] = [
+        |path, bytes| replace_file(path, bytes),
+        |path, bytes| replace_file_unsynced(path, bytes),
+    ];
+    for replace in replaces {
+        let (links, targets) = link_and_target_folders();
+        let (link, target) = (links.join("config.toml"), targets.join("config.toml"));
+        fs::write(&target, "old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        replace(&link, "new").unwrap();
+
+        assert!(is_link(&link));
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(names_in(&links), ["config.toml"]);
+        assert_eq!(names_in(&targets), ["config.toml"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chain_of_relative_symlinks_is_followed_to_the_end() {
+    let (links, targets) = link_and_target_folders();
+    let target = targets.join("config.toml");
+    fs::write(&target, "old").unwrap();
+    let target_name = targets.file_name().unwrap().to_str().unwrap();
+    // first → ./second → ../<targets>/config.toml, each relative to its own folder.
+    std::os::unix::fs::symlink(
+        format!("../{target_name}/config.toml"),
+        links.join("second"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("./second", links.join("first")).unwrap();
+
+    replace_file(links.join("first"), "new").unwrap();
+
+    assert!(is_link(links.join("first")));
+    assert!(is_link(links.join("second")));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    assert_eq!(names_in(&links), ["first", "second"]);
+    assert_eq!(names_in(&targets), ["config.toml"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_through_a_broken_symlink_creates_the_file_it_points_to() {
+    let (links, targets) = link_and_target_folders();
+    let (link, target) = (links.join("config.toml"), targets.join("config.toml"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    replace_file(&link, "new").unwrap();
+
+    assert!(is_link(&link));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    assert_eq!(names_in(&targets), ["config.toml"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_that_loops_is_not_replaced() {
+    let (links, _) = link_and_target_folders();
+    std::os::unix::fs::symlink("b", links.join("a")).unwrap();
+    std::os::unix::fs::symlink("a", links.join("b")).unwrap();
+
+    assert!(replace_file(links.join("a"), "new").is_err());
+
+    assert!(is_link(links.join("a")));
+    assert!(is_link(links.join("b")));
+    assert_eq!(names_in(&links), ["a", "b"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn rewriting_a_symlinked_user_custom_dictionary_keeps_the_link() {
+    let (links, targets) = link_and_target_folders();
+    let (link, target) = (links.join("custom.tsv"), targets.join("custom.tsv"));
+    fs::write(&target, "!きしゃ\t汽車\nきしゃ\t記者\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    unhide(&link, "きしゃ", "汽車").unwrap();
+
+    assert!(is_link(&link));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "きしゃ\t記者\n");
+    assert_eq!(names_in(&targets), ["custom.tsv"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn files_of_what_the_user_types_are_theirs_alone() {
