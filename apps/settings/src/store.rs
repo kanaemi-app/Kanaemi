@@ -214,6 +214,30 @@ mod tests {
         assert_eq!(written(&dir), TEMPLATE);
     }
 
+    /// As a settings file kept in a dotfiles repository is linked in.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_to_a_linked_settings_file_is_written_where_it_links() {
+        let dir = temp_dir("linked");
+        let repository = temp_dir("linked-repository");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&repository).unwrap();
+        fs::write(repository.join(FILE_NAME), TEMPLATE).unwrap();
+        std::os::unix::fs::symlink(repository.join(FILE_NAME), dir.join(FILE_NAME)).unwrap();
+        let mut store = Store::open(dir.clone());
+
+        store
+            .change(&["marks", "reading"], Some("▽".into()))
+            .unwrap();
+
+        assert!(
+            fs::symlink_metadata(dir.join(FILE_NAME))
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(written(&repository).contains("\nreading = \"▽\"\n"));
+    }
+
     #[test]
     fn several_changes_are_written_together_or_not_at_all() {
         let dir = temp_dir("many");

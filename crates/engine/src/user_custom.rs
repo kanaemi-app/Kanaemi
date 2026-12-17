@@ -232,27 +232,31 @@ const REWRITE_ATTEMPTS: usize = 3;
 /// milliseconds and the IME waits for the lock only [`FileSink::WAIT`]. When
 /// the file changed meanwhile, as when the IME appended a line, it is read
 /// again and `change` called again; after [`REWRITE_ATTEMPTS`] tries, it is
-/// read and replaced under the lock throughout.
+/// read and replaced under the lock throughout. It is read again as well
+/// when a symbolic link on the way was pointed elsewhere meanwhile, as the
+/// file replaced would no longer be the one read.
 pub(crate) fn rewrite<E: From<io::Error>>(
     path: &Path,
     change: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, E>,
 ) -> Result<(), E> {
     for _ in 0..REWRITE_ATTEMPTS {
-        let before = read_if_exists(path)?;
+        let target = follow_links(path)?;
+        let before = read_if_exists(&target)?;
         let Some(after) = change(before.as_deref().unwrap_or_default())? else {
             return Ok(());
         };
-        let partial = Partial::write(path, &after, true)?;
+        let partial = Partial::write(&target, &after, true)?;
         let _lock = FileLock::hold(path)?;
-        if read_if_exists(path)? == before {
-            partial.move_to(path)?;
+        if follow_links(path)? == target && read_if_exists(&target)? == before {
+            partial.move_to(&target)?;
             return Ok(());
         }
     }
     let _lock = FileLock::hold(path)?;
-    let before = read_if_exists(path)?;
+    let target = follow_links(path)?;
+    let before = read_if_exists(&target)?;
     if let Some(after) = change(before.as_deref().unwrap_or_default())? {
-        replace_file(path, after)?;
+        Partial::write(&target, &after, true)?.move_to(&target)?;
     }
     Ok(())
 }
@@ -346,7 +350,44 @@ pub fn replace_file_unsynced(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) ->
 }
 
 fn replace(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
-    Partial::write(path, bytes, sync)?.move_to(path)
+    let target = follow_links(path)?;
+    Partial::write(&target, bytes, sync)?.move_to(&target)
+}
+
+/// How many symbolic links [`follow_links`] follows before it gives up, as
+/// Linux does.
+const MAX_LINKS: usize = 40;
+
+/// The path `path` ends at once every symbolic link on the way is followed,
+/// a relative link from the folder it is in. The last one may point to
+/// nothing yet: that path is where the file is to be made.
+///
+/// A file is replaced at this path, not at `path`: moving a new file onto a
+/// link replaces the link itself, and the file the user linked to would be
+/// left as it was. [`fs::canonicalize`] is not used, as it fails on a link
+/// to a file not made yet.
+fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let link = fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(folder) => folder.join(link),
+                    None => link,
+                };
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "more than {MAX_LINKS} symbolic links from {}",
+            path.display()
+        ),
+    ))
 }
 
 /// A file written beside another, to be put in its place whole. It is
@@ -674,6 +715,66 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "きしゃ\t記者\n".repeat(REWRITE_ATTEMPTS)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_writes_where_the_link_points_when_it_is_replaced() {
+        let dir =
+            std::env::temp_dir().join(format!("kanaemi-rewrite-relink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (path, first, second) = (dir.join("custom.tsv"), dir.join("a.tsv"), dir.join("b.tsv"));
+        fs::write(&first, "かく\t書く\n").unwrap();
+        fs::write(&second, "かく\t書く\n").unwrap();
+        std::os::unix::fs::symlink(&first, &path).unwrap();
+        let calls = std::cell::Cell::new(0);
+        rewrite(&path, |bytes| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                // The link now points to another file holding the same bytes.
+                fs::remove_file(&path)?;
+                std::os::unix::fs::symlink(&second, &path)?;
+            }
+            Ok::<_, io::Error>(Some(["# 説明\n".as_bytes(), bytes].concat()))
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&second).unwrap(), "# 説明\nかく\t書く\n");
+        assert_eq!(fs::read_to_string(&first).unwrap(), "かく\t書く\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_under_the_lock_replaces_the_file_it_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "kanaemi-rewrite-relink-locked-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (path, first, second) = (dir.join("custom.tsv"), dir.join("a.tsv"), dir.join("b.tsv"));
+        fs::write(&second, "かく\t書く\n").unwrap();
+        std::os::unix::fs::symlink(&first, &path).unwrap();
+        let calls = std::cell::Cell::new(0);
+        rewrite(&path, |bytes| {
+            calls.set(calls.get() + 1);
+            if calls.get() <= REWRITE_ATTEMPTS {
+                FileSink::new(&path).append("きしゃ\t記者")?;
+            } else {
+                fs::remove_file(&path)?;
+                std::os::unix::fs::symlink(&second, &path)?;
+            }
+            Ok::<_, io::Error>(Some(["# 説明\n".as_bytes(), bytes].concat()))
+        })
+        .unwrap();
+        assert_eq!(calls.get(), REWRITE_ATTEMPTS + 1);
+        assert_eq!(fs::read_to_string(&second).unwrap(), "かく\t書く\n");
+        assert_eq!(
+            fs::read_to_string(&first).unwrap(),
+            format!("# 説明\n{}", "きしゃ\t記者\n".repeat(REWRITE_ATTEMPTS))
         );
         let _ = fs::remove_dir_all(&dir);
     }
