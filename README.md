@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://kanaemi-app.github.io/">サイト</a> ·
-  <a href="https://kanaemi-app.github.io/docs/install/">インストール</a> ·
-  <a href="https://kanaemi-app.github.io/docs/">ドキュメント</a> ·
+  <a href="https://kanaemi.lambdalisue.com/">サイト</a> ·
+  <a href="https://kanaemi.lambdalisue.com/docs/install/">インストール</a> ·
+  <a href="https://kanaemi.lambdalisue.com/docs/">ドキュメント</a> ·
   <a href="https://github.com/kanaemi-app/kanaemi-dict">辞書</a>
 </p>
 
@@ -33,8 +33,8 @@ Kanaemi（かなえみ）は、SKK の打ち方をもとにした日本語入力
 Shift だけをポンと押して離すと、左は ABC モード、右はかなモードになります。今どちらのモードかを気にせず、打ちたいモードの側を押せば、そのモードに入れます。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi-app.github.io/guide/shift-dark.png">
-  <img alt="左の Shift で ABC モード、右の Shift でかなモード。同じ nihongo でも、ABC モードでは nihongo、かなモードでは にほんご になる" src="https://kanaemi-app.github.io/guide/shift.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi.lambdalisue.com/guide/shift-dark.png">
+  <img alt="左の Shift で ABC モード、右の Shift でかなモード。同じ nihongo でも、ABC モードでは nihongo、かなモードでは にほんご になる" src="https://kanaemi.lambdalisue.com/guide/shift.png">
 </picture>
 
 ### 漢字にしたい語だけ `;` から打つ
@@ -42,8 +42,8 @@ Shift だけをポンと押して離すと、左は ABC モード、右はかな
 ふだんは打ったかながそのまま確定します。`;kanji` と打てば読み `›かんじ`、Space で `»漢字`、Enter で確定します。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi-app.github.io/guide/convert-dark.png">
-  <img alt=";kanji で読み ›かんじ、Space で »漢字、Enter で確定して 漢字" src="https://kanaemi-app.github.io/guide/convert.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi.lambdalisue.com/guide/convert-dark.png">
+  <img alt=";kanji で読み ›かんじ、Space で »漢字、Enter で確定して 漢字" src="https://kanaemi.lambdalisue.com/guide/convert.png">
 </picture>
 
 ### `;` のはたらき
@@ -51,8 +51,8 @@ Shift だけをポンと押して離すと、左は ABC モード、右はかな
 `;` の意味は、いまの場面で変わります。読みの途中の `;` は送り仮名の始まりで、`;ka;ku` と打つと、送り仮名を打ったそばで `»書く` に変換します。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi-app.github.io/guide/semicolon-dark.png">
-  <img alt="何も打っていないときは読みを始め、読みの途中では送り仮名の始まり、候補を選んでいるときは確定して次の読みへ、読みを始めたすぐあとなら ; の文字を打つ" src="https://kanaemi-app.github.io/guide/semicolon.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi.lambdalisue.com/guide/semicolon-dark.png">
+  <img alt="何も打っていないときは読みを始め、読みの途中では送り仮名の始まり、候補を選んでいるときは確定して次の読みへ、読みを始めたすぐあとなら ; の文字を打つ" src="https://kanaemi.lambdalisue.com/guide/semicolon.png">
 </picture>
 
 ### SandS の指づかいでも打てる
@@ -60,15 +60,15 @@ Shift だけをポンと押して離すと、左は ABC モード、右はかな
 SKK で SandS を使ってきたなら、`;` の代わりに Space を押さえたまま打ちはじめられます。設定アプリのキーバインドで、「読みを始める」に「Space を押さえたまま」を足します。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi-app.github.io/guide/sands-dark.png">
-  <img alt="Space を押さえたまま kanji で ›かんじ、ka のあと Space を押さえたまま ku で »書く。Space を単独で押せば、いつもどおり変換や空白になる" src="https://kanaemi-app.github.io/guide/sands.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://kanaemi.lambdalisue.com/guide/sands-dark.png">
+  <img alt="Space を押さえたまま kanji で ›かんじ、ka のあと Space を押さえたまま ku で »書く。Space を単独で押せば、いつもどおり変換や空白になる" src="https://kanaemi.lambdalisue.com/guide/sands.png">
 </picture>
 
-くわしくは [打ち方のドキュメント](https://kanaemi-app.github.io/docs/) を、手元に置ける一覧は [つかいかたの画像](https://kanaemi-app.github.io/guide/cheatsheet.png) を見てください。
+くわしくは [打ち方のドキュメント](https://kanaemi.lambdalisue.com/docs/) を、手元に置ける一覧は [つかいかたの画像](https://kanaemi.lambdalisue.com/guide/cheatsheet.png) を見てください。
 
 ## インストール
 
-OS ごとのふつうの入れ方（インストーラーやパッケージ）で、[リリース](https://github.com/kanaemi-app/kanaemi/releases) から配っています。入れたあと、入力ソースに Kanaemi を足してください。手順は [インストールのドキュメント](https://kanaemi-app.github.io/docs/install/) にあります。
+OS ごとのふつうの入れ方（インストーラーやパッケージ）で、[リリース](https://github.com/kanaemi-app/kanaemi/releases) から配っています。入れたあと、入力ソースに Kanaemi を足してください。手順は [インストールのドキュメント](https://kanaemi.lambdalisue.com/docs/install/) にあります。
 
 macOS では [Homebrew](https://brew.sh/) からも入れられます。
 
@@ -78,7 +78,7 @@ brew install --cask kanaemi-app/tap/kanaemi
 
 インストーラーで入れた Kanaemi がすでにあると、Homebrew は上書きせずに止まります。そのときは `--force` を付けてください。置き換わるのはアプリだけで、辞書と設定はそのまま残ります。
 
-[Nix](https://nixos.org/) の flake からも、リリースのタグ（`github:kanaemi-app/kanaemi/vX.Y.Z`）を指して入れられます。リリースのビルドを [kanaemi.cachix.org](https://kanaemi.cachix.org) に置いているので、手元でビルドせずに取ってこられます。NixOS と macOS での入れ方は [インストールのドキュメント](https://kanaemi-app.github.io/docs/install/) にあります。
+[Nix](https://nixos.org/) の flake からも、リリースのタグ（`github:kanaemi-app/kanaemi/vX.Y.Z`）を指して入れられます。リリースのビルドを [kanaemi.cachix.org](https://kanaemi.cachix.org) に置いているので、手元でビルドせずに取ってこられます。NixOS と macOS での入れ方は [インストールのドキュメント](https://kanaemi.lambdalisue.com/docs/install/) にあります。
 
 辞書は Kanaemi の本体とは別に、[kanaemi-dict](https://github.com/kanaemi-app/kanaemi-dict) が配っています。設定アプリの「辞書」の「公式の辞書」から、基本辞書と分野ごとの追加辞書を入れられます。
 
