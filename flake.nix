@@ -206,8 +206,12 @@
               (rust.override { targets = [ "aarch64-apple-darwin" ]; })
               pkgs.cargo-zigbuild
               pkgs.just
+              # What apps/macos/check-minimum-macos.sh runs.
+              pkgs.llvm
+              pkgs.perl
             ];
-            MACOSX_DEPLOYMENT_TARGET = "12.0";
+            # LSMinimumSystemVersion of the apps (apps/macos/assets/bundle).
+            MACOSX_DEPLOYMENT_TARGET = "13.0";
             SDKROOT = pkgs.runCommand "macos-sdk-26.1" { } ''
               mkdir -p "$out"
               tar -xJf ${

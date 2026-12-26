@@ -1,14 +1,21 @@
 name: Native verification
 
-# Explicit runtime tests; routine CI compiles Darwin on Linux.
+# Runs the tests on macOS and Windows, by hand only: routine CI lints and links
+# the macOS code on Linux (ci.yml), which leaves running it.
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: The OS to test on
+        type: choice
+        options: [macos, windows, all]
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.ref }}
+  group: native-${{ github.ref }}-${{ inputs.os }}
   cancel-in-progress: true
 
 jobs:
@@ -16,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.os == 'macos' && '["macos-latest"]' || inputs.os == 'windows' && '["windows-latest"]' || '["macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -58,18 +65,14 @@ jobs:
           key: ${{ hashFiles('flake.lock') }}
           env-vars: ${{ runner.os == 'Windows' && 'ImageOS ImageVersion' || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The same gate as local development (justfile).
-      - run: just ci
+      # Linux checks the format and lints the macOS code, so macOS only runs
+      # the tests; the Windows code is linted nowhere else.
+      - run: just ${{ runner.os == 'Windows' && 'ci' || 'test' }}
         env:
           CI: "1"
 
-  # The package flake.nix gives, built from the archive GitHub serves, which
-  # is the source an install of github:kanaemi-app/kanaemi fetches. Builds on
-  # main are pushed to the binary cache the flake names, so those installs
-  # fetch it instead of building; the token is handed over on main alone, so a
-  # pull request's build never reaches what users download.
-
   windows-arm-release:
+    if: inputs.os != 'macos'
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v7.0.1

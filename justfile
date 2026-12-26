@@ -81,7 +81,13 @@ package-windows:
 # Everything CI runs.
 ci: fmt-check lint test
 
-# Compile and link macOS Rust code and tests, without executing them.
+# Lint, compile and link macOS Rust code and tests, without executing them; run in the cross shell (nix develop .#cross).
 # Fcitx5 and Windows shared libraries do not ship on macOS.
 darwin:
+    cargo-zigbuild clippy --locked --workspace --all-targets --target aarch64-apple-darwin --exclude kanaemi-fcitx5 --exclude kanaemi-windows -- -D warnings
     cargo zigbuild --locked --workspace --all-targets --target aarch64-apple-darwin --exclude kanaemi-fcitx5 --exclude kanaemi-windows
+
+# Build the macOS binaries a release ships into target/aarch64-apple-darwin/release, for apps/macos/package.sh; run in the cross shell.
+darwin-release:
+    cargo zigbuild --locked --release -p kanaemi-macos -p kanaemi-settings --target aarch64-apple-darwin
+    apps/macos/check-minimum-macos.sh target/aarch64-apple-darwin/release
