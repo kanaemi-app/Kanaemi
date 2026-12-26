@@ -45,6 +45,7 @@ DT_SINGLELINE
 DT_VCENTER
 E_FAIL
 E_INVALIDARG
+E_POINTER
 EmptyClipboard
 EndPaint
 EnumThreadWindows
@@ -201,6 +202,7 @@ RegDeleteTreeW
 RegisterClassW
 RegSetValueExW
 ReleaseDC
+RPC_E_WRONG_THREAD
 S_FALSE
 S_OK
 SDDL_REVISION_1

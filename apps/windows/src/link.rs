@@ -96,7 +96,7 @@ pub fn run(pipe: File, outbox: &Outbox, mut received: impl FnMut(&str) -> bool) 
 }
 
 fn serve(pipe: &File, outbox: &Outbox, received: &mut dyn FnMut(&str) -> bool) -> io::Result<()> {
-    let pipe = HANDLE(pipe.as_raw_handle());
+    let pipe = pipe.as_raw_handle();
     let read_done = event(true)?;
     let written = event(true)?;
     let mut buffer = [0u8; MAX_LINE + 1];
@@ -123,13 +123,13 @@ fn serve(pipe: &File, outbox: &Outbox, received: &mut dyn FnMut(&str) -> bool) -
             // The read still refers to the buffer: it ends before the
             // buffer goes.
             unsafe {
-                let _ = CancelIoEx(pipe, Some(&reading));
-                let _ = GetOverlappedResult(pipe, &reading, &mut 0, true);
+                let _ = CancelIoEx(pipe, Some(&mut reading));
+                let _ = GetOverlappedResult(pipe, &mut reading, &mut 0, true);
             }
             return sent.map(|_| ());
         }
         let mut read = 0u32;
-        unsafe { GetOverlappedResult(pipe, &reading, &mut read, false) }.ok()?;
+        unsafe { GetOverlappedResult(pipe, &mut reading, &mut read, false) }.ok()?;
         let Some(arrived) = lines.push(&buffer[..read as usize]) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -154,11 +154,13 @@ fn send_until_read(
 ) -> io::Result<bool> {
     let woken_by = [handle(read_done), handle(&outbox.ready)];
     loop {
-        let woke = unsafe { WaitForMultipleObjects(&woken_by, false, INFINITE) };
-        if woke == WAIT_OBJECT_0 as u32 {
+        let woke = unsafe {
+            WaitForMultipleObjects(woken_by.len() as u32, woken_by.as_ptr(), false, INFINITE)
+        };
+        if woke == WAIT_OBJECT_0.0 as u32 {
             return Ok(true);
         }
-        if woke != WAIT_OBJECT_0 as u32 + 1 {
+        if woke != WAIT_OBJECT_0.0 as u32 + 1 {
             return Err(io::Error::last_os_error());
         }
         for line in outbox.take() {
@@ -188,12 +190,12 @@ fn write(pipe: HANDLE, line: &str, written: &OwnedHandle) -> io::Result<()> {
         pending()?;
     }
     let done =
-        unsafe { GetOverlappedResultEx(pipe, &writing, &mut 0, WRITE_WITHIN_MS, false) }.ok();
+        unsafe { GetOverlappedResultEx(pipe, &mut writing, &mut 0, WRITE_WITHIN_MS, false) }.ok();
     if let Err(error) = done {
         // The line is let go only once the write has ended.
         unsafe {
-            let _ = CancelIoEx(pipe, Some(&writing));
-            let _ = GetOverlappedResult(pipe, &writing, &mut 0, true);
+            let _ = CancelIoEx(pipe, Some(&mut writing));
+            let _ = GetOverlappedResult(pipe, &mut writing, &mut 0, true);
         }
         return Err(error.into());
     }
@@ -202,10 +204,10 @@ fn write(pipe: HANDLE, line: &str, written: &OwnedHandle) -> io::Result<()> {
 
 fn event(manual_reset: bool) -> io::Result<OwnedHandle> {
     let event = unsafe { CreateEventW(None, manual_reset, false, PCWSTR::null()) };
-    if event.0.is_null() {
+    if event.is_null() {
         return Err(io::Error::last_os_error());
     }
-    Ok(unsafe { OwnedHandle::from_raw_handle(event.0) })
+    Ok(unsafe { OwnedHandle::from_raw_handle(event) })
 }
 
 /// The error of the overlapped call that just failed, unless the call goes on
@@ -220,5 +222,5 @@ fn pending() -> io::Result<()> {
 }
 
 fn handle(owned: &OwnedHandle) -> HANDLE {
-    HANDLE(owned.as_raw_handle())
+    owned.as_raw_handle()
 }

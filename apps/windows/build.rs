@@ -16,7 +16,7 @@ fn main() {
         windows_bindgen::builder()
             .output(format!("{out}/bindings.rs"))
             .filter_file("bindings.txt")
-            .flat()
+            .full()
             .write();
     }
 }

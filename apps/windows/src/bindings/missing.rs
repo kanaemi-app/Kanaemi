@@ -27,7 +27,7 @@ pub const IS_ALPHANUMERIC_PIN: InputScope = 65;
 pub const IS_ALPHANUMERIC_PIN_SET: InputScope = 66;
 
 /// From `handleapi.h`, where it is a macro.
-pub const INVALID_HANDLE_VALUE: HANDLE = HANDLE(-1isize as *mut core::ffi::c_void);
+pub const INVALID_HANDLE_VALUE: HANDLE = -1isize as *mut core::ffi::c_void;
 
 /// From `ime.h`.
 pub const VK_DBE_HIRAGANA: i32 = 0xf2;

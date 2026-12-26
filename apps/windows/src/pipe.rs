@@ -15,7 +15,7 @@ use std::os::windows::io::AsRawHandle;
 use crate::bindings::{
     ConvertSidToStringSidW, ERROR_PIPE_BUSY, GetSecurityInfo, GetTokenInformation, HANDLE,
     LocalFree, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_KERNEL_OBJECT,
-    SECURITY_INFORMATION, TOKEN_USER, TokenIsAppContainer, TokenUser, WaitNamedPipeW,
+    TOKEN_USER, TokenIsAppContainer, TokenUser, WaitNamedPipeW,
 };
 use kanaemi_engine::LineSink;
 use windows_core::{HSTRING, PWSTR};
@@ -43,7 +43,7 @@ const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// `GetCurrentProcessToken()`, an inline pseudo-handle the bindings lack.
 fn current_token() -> HANDLE {
-    HANDLE(-4isize as *mut c_void)
+    -4isize as *mut c_void
 }
 
 /// Pipe names are shared by every session, so each user's has their SID.
@@ -82,7 +82,7 @@ fn sid_string(sid: PSID) -> io::Result<String> {
         .map_err(io::Error::other)?;
     let sid = unsafe { text.to_string() }.map_err(io::Error::other);
     unsafe {
-        let _ = LocalFree(HANDLE(text.0.cast()));
+        let _ = LocalFree(text.0.cast());
     }
     sid
 }
@@ -93,9 +93,9 @@ pub(crate) fn made_by_user(pipe: &std::fs::File) -> io::Result<bool> {
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     let asked = unsafe {
         GetSecurityInfo(
-            HANDLE(pipe.as_raw_handle()),
+            pipe.as_raw_handle(),
             SE_KERNEL_OBJECT,
-            SECURITY_INFORMATION(OWNER_SECURITY_INFORMATION as u32),
+            OWNER_SECURITY_INFORMATION as u32,
             Some(&mut owner),
             None,
             None,
@@ -109,7 +109,7 @@ pub(crate) fn made_by_user(pipe: &std::fs::File) -> io::Result<bool> {
     let made = sid_string(owner)
         .map(|owner| owner == user_sid().unwrap_or_default() || owner == ADMINISTRATORS);
     unsafe {
-        let _ = LocalFree(HANDLE(descriptor.0));
+        let _ = LocalFree(descriptor);
     }
     made
 }

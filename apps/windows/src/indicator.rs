@@ -17,8 +17,8 @@ const VISIBLE_MS: u32 = 800;
 const TIMER: usize = 1;
 const PADDING: i32 = 8;
 // The logo's colours, as 0x00BBGGRR: the smile for かな, the keycap for ABC.
-const KANA_COLOR: COLORREF = COLORREF(0x002E_50D9);
-const ABC_COLOR: COLORREF = COLORREF(0x0033_241D);
+const KANA_COLOR: COLORREF = 0x002E_50D9;
+const ABC_COLOR: COLORREF = 0x0033_241D;
 
 thread_local! {
     static POPUP: Popup = const { Popup::new() };
@@ -91,7 +91,7 @@ fn create(owner: Option<HWND>) -> Result<HWND> {
             None,
         )
     };
-    if window.0.is_null() {
+    if window.is_null() {
         return Err(Error::from_thread());
     }
     Ok(window)
@@ -99,11 +99,11 @@ fn create(owner: Option<HWND>) -> Result<HWND> {
 
 fn size(window: HWND, mode: Mode) -> (i32, i32) {
     let dc = unsafe { GetDC(Some(window)) };
-    let previous = unsafe { SelectObject(dc, HGDIOBJ(crate::candidates::font().0)) };
+    let previous = unsafe { SelectObject(dc, crate::candidates::font().cast()) };
     let text: Vec<u16> = label(mode).encode_utf16().collect();
     let mut size = SIZE::default();
     unsafe {
-        let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+        let _ = GetTextExtentPoint32W(dc, PCWSTR(text.as_ptr()), text.len() as i32, &mut size);
         SelectObject(dc, previous);
         ReleaseDC(Some(window), dc);
     }
@@ -114,7 +114,7 @@ fn paint(window: HWND) {
     let mode = SHOWN.get();
     let mut ps = PAINTSTRUCT::default();
     let dc = unsafe { BeginPaint(window, &mut ps) };
-    let previous = unsafe { SelectObject(dc, HGDIOBJ(crate::candidates::font().0)) };
+    let previous = unsafe { SelectObject(dc, crate::candidates::font().cast()) };
     let mut client = RECT::default();
     unsafe {
         let _ = GetClientRect(window, &mut client);
@@ -123,9 +123,9 @@ fn paint(window: HWND) {
             Mode::Abc => ABC_COLOR,
         });
         FillRect(dc, &client, brush);
-        let _ = DeleteObject(HGDIOBJ(brush.0));
+        let _ = DeleteObject(brush.cast());
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x00ff_ffff));
+        SetTextColor(dc, 0x00ff_ffff);
         let text: Vec<u16> = label(mode).encode_utf16().collect();
         DrawTextW(
             dc,
@@ -149,13 +149,13 @@ extern "system" fn procedure(
         WM_PAINT => {
             // A panic must not unwind into the application's message loop.
             let _ = std::panic::catch_unwind(|| paint(window));
-            LRESULT(0)
+            0
         }
-        WM_TIMER if wparam.0 == TIMER => {
+        WM_TIMER if wparam == TIMER => {
             hide();
-            LRESULT(0)
+            0
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }

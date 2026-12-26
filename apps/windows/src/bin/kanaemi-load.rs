@@ -32,7 +32,7 @@ fn main() {
             LOAD_WITH_ALTERED_SEARCH_PATH as u32,
         )
     };
-    if module.0.is_null() {
+    if module.is_null() {
         fail(&format!("{dll}: {}", Error::from_thread()));
     }
     for name in args {

@@ -90,7 +90,7 @@ fn create(owner: Option<HWND>) -> Result<HWND> {
             None,
         )
     };
-    if window.0.is_null() {
+    if window.is_null() {
         return Err(Error::from_thread());
     }
     Ok(window)
@@ -98,10 +98,10 @@ fn create(owner: Option<HWND>) -> Result<HWND> {
 
 fn size(window: HWND) -> (i32, i32) {
     let dc = unsafe { GetDC(Some(window)) };
-    let previous = unsafe { SelectObject(dc, HGDIOBJ(crate::candidates::font().0)) };
+    let previous = unsafe { SelectObject(dc, crate::candidates::font().cast()) };
     let mut size = SIZE::default();
     SHOWN.with_borrow(|text| unsafe {
-        let _ = GetTextExtentPoint32W(dc, text, &mut size);
+        let _ = GetTextExtentPoint32W(dc, PCWSTR(text.as_ptr()), text.len() as i32, &mut size);
     });
     unsafe {
         SelectObject(dc, previous);
@@ -114,13 +114,13 @@ fn size(window: HWND) -> (i32, i32) {
 fn paint(window: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let dc = unsafe { BeginPaint(window, &mut ps) };
-    let previous = unsafe { SelectObject(dc, HGDIOBJ(crate::candidates::font().0)) };
+    let previous = unsafe { SelectObject(dc, crate::candidates::font().cast()) };
     let mut client = RECT::default();
     unsafe {
         let _ = GetClientRect(window, &mut client);
         FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
     }
     let text = SHOWN.with_borrow(Vec::clone);
     unsafe {
@@ -146,9 +146,9 @@ extern "system" fn procedure(
         WM_PAINT => {
             // A panic must not unwind into the application's message loop.
             let _ = std::panic::catch_unwind(|| paint(window));
-            LRESULT(0)
+            0
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }
