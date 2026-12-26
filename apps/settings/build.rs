@@ -37,8 +37,12 @@ mod windows {
 
     fn write_icon(path: &PathBuf) {
         let svg = std::fs::read(LOGO).expect("logo read");
-        let tree = resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())
-            .expect("logo parsed");
+        let tree = resvg::usvg::Tree::from_data(
+            &svg,
+            &resvg::usvg::Options::default(),
+            &resvg::usvg::Resolvers::default(),
+        )
+        .expect("logo parsed");
         let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
         for size in SIZES {
             let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("nonzero size");
