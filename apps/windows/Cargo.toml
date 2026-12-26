@@ -18,9 +18,9 @@ kanaemi-runtime.workspace = true
 kanaemi-config.workspace = true
 kanaemi-engine.workspace = true
 tracing = { version = "0.1", features = ["release_max_level_info"] }
-windows-core = "0.100.0"
+windows-core = "0.101.0"
 
 # The bindings are generated for whichever target is built, so the generator
 # is needed on every host that may build for Windows.
 [build-dependencies]
-windows-bindgen = "0.100.0"
+windows-bindgen = "0.104.0"
