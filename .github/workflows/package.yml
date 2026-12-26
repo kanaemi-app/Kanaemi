@@ -6,8 +6,9 @@ name: Package
 # each with a description of it (FILE.json), as workflow artifacts named
 # package-*, for the caller to use or discard.
 #
-# Routine runs build Linux packages; native installers run manually or on a
-# release. Cross-linking macOS Rust code is covered by ci.yml.
+# Routine runs build the Linux packages and the binaries the macOS app is made
+# of; the installers that need macOS or Windows are made manually or on a
+# release.
 on:
   push:
     branches: [main]
@@ -18,6 +19,9 @@ on:
       - crates/*/build.rs
       - Cargo.toml
       - Cargo.lock
+      - flake.nix
+      - flake.lock
+      - justfile
       - rust-toolchain.toml
       - .cargo/**
       - .github/**
@@ -89,8 +93,40 @@ jobs:
             target/package/*.json
           if-no-files-found: error
 
+  # macOS runners are scarce, so what a release ships is compiled on Linux,
+  # and the job below only does what needs macOS. Built for pull requests too,
+  # so that a release is not the first to find it broken.
+  macos-binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v32.1.1
+      - uses: nicknovitski/nix-develop@v1.2.1
+        with:
+          arguments: .#cross
+      # As for Linux.
+      - uses: Swatinem/rust-cache@v2.9.2
+        if: ${{ !inputs.sign }}
+        with:
+          key: ${{ hashFiles('flake.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just darwin-release
+      # Not named package-*, which a release would attach.
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: macos-binaries
+          path: |
+            target/aarch64-apple-darwin/release/kanaemi
+            target/aarch64-apple-darwin/release/kanaemi-settings
+          if-no-files-found: error
+
   macos:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    needs: macos-binaries
     runs-on: macos-latest
     environment: ${{ inputs.sign && 'release' || '' }}
     steps:
@@ -99,13 +135,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: brew install librsvg
-      - run: rustup toolchain install
-      # As for Linux.
-      - uses: Swatinem/rust-cache@v2.9.2
-        if: ${{ !inputs.sign }}
+      - uses: actions/download-artifact@v8.0.1
         with:
-          env-vars: ImageOS ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          name: macos-binaries
+          path: target/macos-binaries
+      # An artifact does not keep the permission to run.
+      - run: chmod +x target/macos-binaries/*
       - name: Import the release signing identity
         if: inputs.sign
         run: |
@@ -114,7 +149,7 @@ jobs:
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
           MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
-      - run: apps/macos/package.sh
+      - run: apps/macos/package.sh target/macos-binaries
       - run: .github/describe-packages.sh macos
       - uses: actions/upload-artifact@v7.0.1
         with:

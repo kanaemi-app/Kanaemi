@@ -120,7 +120,9 @@ Kanaemi のソフトウェアは [MIT ライセンス](LICENSE) です。Kanaemi
 
 通常の CI は Linux で `just ci` と Linux パッケージを検証します。
 `nix develop .#cross -c just darwin` は macOS の Rust コードとテストを
-クロスコンパイル・リンクします（実行はしません）。macOS／Windows の
+lint し、クロスコンパイル・リンクします（実行はしません）。macOS／Windows の
 実行テストは **Native verification**、各 OS のインストーラー作成は
-**Package** ワークフローを手動で実行できます。リリースは従来どおり
-全対象をパッケージ化します。ネイティブ検証の定期実行は行いません。
+**Package** ワークフローを手動で実行できます。リリースは全対象を
+パッケージ化します。macOS のバイナリは Linux でクロスビルドし、macOS の
+runner ではアプリの組み立て・署名・インストーラーの作成だけを行います。
+ネイティブ検証の定期実行は行いません。

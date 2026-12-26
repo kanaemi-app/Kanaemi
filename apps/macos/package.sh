@@ -2,14 +2,21 @@
 # Build Kanaemi.app and package it as an installer package into
 # target/package, which installs it into ~/Library/Input Methods of the user
 # who runs it.
+#
+#   package.sh [folder of binaries built already; built here by default]
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 app="$root/target/bundle.noindex/Kanaemi.app"
 out="$root/target/package"
 
-cargo build --release -p kanaemi-macos -p kanaemi-settings --manifest-path "$root/Cargo.toml"
-"$root/apps/macos/bundle.sh"
+if [ $# -gt 0 ]; then
+  binaries="$1"
+else
+  binaries="$root/target/release"
+  cargo build --release -p kanaemi-macos -p kanaemi-settings --manifest-path "$root/Cargo.toml"
+fi
+"$root/apps/macos/bundle.sh" "$binaries"
 
 # A build in the Nix development shell links libraries from /nix/store,
 # which other Macs do not have.
