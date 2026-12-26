@@ -8,6 +8,13 @@ updates:
       interval: weekly
     commit-message:
       prefix: deps
+    # Newer ones need the Windows code rewritten, which the routine CI, on
+    # Linux only, would not notice (#107).
+    ignore:
+      - dependency-name: windows-bindgen
+        versions: [">=0.101.0"]
+      - dependency-name: windows-core
+        versions: [">=0.101.0"]
     groups:
       # windows-bindgen writes bindings for the windows-core of its own
       # version, so bumping either alone leaves code the other cannot build.
