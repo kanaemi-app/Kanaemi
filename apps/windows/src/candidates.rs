@@ -92,7 +92,7 @@ fn create(owner: Option<HWND>) -> Result<HWND> {
             None,
         )
     };
-    if window.0.is_null() {
+    if window.is_null() {
         return Err(Error::from_thread());
     }
     Ok(window)
@@ -122,7 +122,7 @@ pub(crate) fn font() -> HFONT {
     FONT.with_borrow_mut(|font| {
         *font.get_or_insert_with(|| match message_font() {
             Some(logfont) => unsafe { CreateFontIndirectW(&logfont) },
-            None => HFONT(unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0),
+            None => unsafe { GetStockObject(DEFAULT_GUI_FONT) }.cast(),
         })
     })
 }
@@ -135,7 +135,7 @@ fn small_font() -> HFONT {
                 logfont.lfHeight = logfont.lfHeight * 5 / 6;
                 unsafe { CreateFontIndirectW(&logfont) }
             }
-            None => HFONT(unsafe { GetStockObject(DEFAULT_GUI_FONT) }.0),
+            None => unsafe { GetStockObject(DEFAULT_GUI_FONT) }.cast(),
         })
     })
 }
@@ -144,8 +144,8 @@ fn extent(dc: HDC, font: HFONT, text: &str) -> SIZE {
     let wide: Vec<u16> = text.encode_utf16().collect();
     let mut size = SIZE::default();
     unsafe {
-        let previous = SelectObject(dc, HGDIOBJ(font.0));
-        let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+        let previous = SelectObject(dc, font.cast());
+        let _ = GetTextExtentPoint32W(dc, PCWSTR(wide.as_ptr()), wide.len() as i32, &mut size);
         SelectObject(dc, previous);
     }
     size
@@ -234,8 +234,8 @@ fn paint(window: HWND) {
             };
             unsafe {
                 FillRect(dc, &pane, GetSysColorBrush(COLOR_BTNFACE));
-                SetTextColor(dc, COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
-                SelectObject(dc, HGDIOBJ(font().0));
+                SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+                SelectObject(dc, font().cast());
             }
             for (i, other) in page.more.iter().enumerate() {
                 let top = PADDING / 2 + line * i as i32;
@@ -258,8 +258,8 @@ fn paint(window: HWND) {
             };
             unsafe {
                 FillRect(dc, &row, GetSysColorBrush(background));
-                SetTextColor(dc, COLORREF(GetSysColor(foreground)));
-                SelectObject(dc, HGDIOBJ(font().0));
+                SetTextColor(dc, GetSysColor(foreground));
+                SelectObject(dc, font().cast());
             }
             let number = (i + 1).to_string();
             text_out(
@@ -273,22 +273,22 @@ fn paint(window: HWND) {
             text_out(dc, item, laid.surface_x, top, laid.surface_width, line);
             if let Some(beside) = beside {
                 unsafe {
-                    SetTextColor(dc, COLORREF(GetSysColor(muted)));
-                    SelectObject(dc, HGDIOBJ(small_font().0));
+                    SetTextColor(dc, GetSysColor(muted));
+                    SelectObject(dc, small_font().cast());
                 }
                 text_out(dc, beside, laid.beside_x, top, laid.beside_width, line);
             }
         }
         if let (Some((x, top)), Some(footer)) = (laid.footer, &page.footer) {
             unsafe {
-                SetTextColor(dc, COLORREF(GetSysColor(COLOR_GRAYTEXT)));
-                SelectObject(dc, HGDIOBJ(small_font().0));
+                SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+                SelectObject(dc, small_font().cast());
             }
             text_out(dc, footer, x, top, laid.list_width - x, line);
         }
     });
     unsafe {
-        SelectObject(dc, HGDIOBJ(font().0));
+        SelectObject(dc, font().cast());
         let _ = EndPaint(window, &ps);
     }
 }
@@ -303,11 +303,11 @@ extern "system" fn procedure(
         WM_PAINT => {
             // A panic must not unwind into the application's message loop.
             let _ = std::panic::catch_unwind(|| paint(window));
-            LRESULT(0)
+            0
         }
         WM_LBUTTONUP => {
-            let x = i32::from(lparam.0 as i16);
-            let y = i32::from((lparam.0 >> 16) as i16);
+            let x = i32::from(lparam as i16);
+            let y = i32::from((lparam >> 16) as i16);
             let _ = std::panic::catch_unwind(|| {
                 let laid = measure(window);
                 let dc = unsafe { GetDC(Some(window)) };
@@ -318,10 +318,10 @@ extern "system" fn procedure(
                     PICKED.with_borrow(|picked| picked.as_ref().map(|picked| picked(row)));
                 }
             });
-            LRESULT(0)
+            0
         }
         // Clicking the window must not take the focus from the field.
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
 }

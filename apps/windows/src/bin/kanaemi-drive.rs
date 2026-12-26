@@ -63,8 +63,8 @@ mod drive {
     }
 
     fn send(inputs: &[INPUT]) {
-        for i in inputs {
-            unsafe { SendInput(std::slice::from_ref(i), std::mem::size_of::<INPUT>() as i32) };
+        for mut input in inputs.iter().copied() {
+            unsafe { SendInput(1, &mut input, std::mem::size_of::<INPUT>() as i32) };
             sleep(Duration::from_millis(40));
         }
     }
@@ -89,7 +89,7 @@ mod drive {
         name: PCWSTR,
     ) -> Option<HWND> {
         let window = unsafe { FindWindowExW(parent, after, class, name) };
-        (!window.0.is_null()).then_some(window)
+        (!window.is_null()).then_some(window)
     }
 
     /// The text of Notepad's editor, read from the control itself: Kanaemi's
@@ -117,23 +117,16 @@ mod drive {
             SendMessageW(
                 editor,
                 WM_GETTEXT as u32,
-                WPARAM(buffer.len()),
-                LPARAM(buffer.as_mut_ptr() as isize),
+                buffer.len(),
+                buffer.as_mut_ptr() as isize,
             )
         };
-        String::from_utf16_lossy(&buffer[..n.0 as usize])
+        String::from_utf16_lossy(&buffer[..n as usize])
     }
 
     fn clear(editor: HWND) {
         let empty = [0u16];
-        unsafe {
-            SendMessageW(
-                editor,
-                WM_SETTEXT as u32,
-                WPARAM(0),
-                LPARAM(empty.as_ptr() as isize),
-            )
-        };
+        unsafe { SendMessageW(editor, WM_SETTEXT as u32, 0, empty.as_ptr() as isize) };
     }
 
     fn set_clipboard(text: &str) -> Result<()> {
@@ -143,7 +136,7 @@ mod drive {
             let set = (|| {
                 EmptyClipboard().ok()?;
                 let memory = GlobalAlloc(GMEM_MOVEABLE as u32, wide.len() * 2);
-                if memory.0.is_null() {
+                if memory.is_null() {
                     return Err(Error::from_thread());
                 }
                 let start = GlobalLock(memory) as *mut u16;
@@ -154,10 +147,7 @@ mod drive {
                 let _ = GlobalUnlock(memory);
                 // The clipboard owns the memory once it holds it; until then
                 // it is the driver's to free.
-                if SetClipboardData(CF_UNICODETEXT as u32, Some(memory))
-                    .0
-                    .is_null()
-                {
+                if SetClipboardData(CF_UNICODETEXT as u32, Some(memory)).is_null() {
                     let error = Error::from_thread();
                     let _ = GlobalFree(memory);
                     return Err(error);
@@ -202,10 +192,10 @@ mod drive {
                 let _ = GetWindowRect(window, &mut rect);
             }
             let owner =
-                Some(unsafe { GetWindow(window, GW_OWNER as u32) }).filter(|o| !o.0.is_null());
+                Some(unsafe { GetWindow(window, GW_OWNER as u32) }).filter(|o| !o.is_null());
             out.push(format!(
                 "window {:?} in {} visible={} rect=({},{})-({},{}) owner={}",
-                window.0,
+                window,
                 process(window),
                 unsafe { IsWindowVisible(window) }.as_bool(),
                 rect.left,
@@ -238,7 +228,7 @@ mod drive {
         let mut band = 0;
         unsafe {
             let user32 = GetModuleHandleW(w!("user32.dll"));
-            if user32.0.is_null() {
+            if user32.is_null() {
                 return 0;
             }
             if let Some(found) = GetProcAddress(user32, s!("GetWindowBand")) {
@@ -276,7 +266,7 @@ mod drive {
             }
             out.push(format!(
                 "{:?} thread={thread} class={} band={band} visible={} rect=({},{})-({},{})",
-                window.0,
+                window,
                 String::from_utf16_lossy(&name[..len]),
                 unsafe { IsWindowVisible(window) }.as_bool(),
                 rect.left,
@@ -355,12 +345,15 @@ mod drive {
                 Some(ed) => clear(ed),
                 None => report.push("no editor".into()),
             }
-            let mgr: ITfInputProcessorProfileMgr =
-                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+            let mgr: ITfInputProcessorProfileMgr = CoCreateInstance(
+                &CLSID_TF_InputProcessorProfiles,
+                None,
+                CLSCTX_INPROC_SERVER as u32,
+            )?;
             let r = mgr
                 .ActivateProfile(
                     TF_PROFILETYPE_INPUTPROCESSOR as u32,
-                    LANGID(0x0411),
+                    0x0411,
                     &CLSID,
                     &PROFILE,
                     HKL::default(),

@@ -9,8 +9,8 @@ updates:
     commit-message:
       prefix: deps
     groups:
-      # windows-bindgen writes bindings for the windows-core of its own
-      # version, so bumping either alone leaves code the other cannot build.
+      # windows-bindgen writes bindings for one version of windows-core, so
+      # bumping either alone leaves code the other cannot build.
       windows:
         patterns:
           - windows-bindgen

@@ -198,7 +198,7 @@ mod server {
         .map_err(io::Error::other)?;
         Ok(SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
+            lpSecurityDescriptor: descriptor,
             bInheritHandle: false.into(),
         })
     }
@@ -206,9 +206,9 @@ mod server {
     /// Serves the dictionary pipe, calling `serving` once it holds it.
     fn serve(name: &str, dir: &Path, serving: impl FnOnce()) -> io::Result<()> {
         // AppContainers may only write data.
-        let attributes = pipe_security(pipe::CLIENT_ACCESS)?;
+        let mut attributes = pipe_security(pipe::CLIENT_ACCESS)?;
         let name = HSTRING::from(name);
-        let instance = |first: bool| {
+        let mut instance = |first: bool| {
             let mut mode = PIPE_ACCESS_INBOUND as u32;
             if first {
                 // Fails when another server already made the pipe.
@@ -224,7 +224,7 @@ mod server {
                     0,
                     MAX_LINE as u32,
                     0,
-                    Some(&attributes),
+                    Some(&mut attributes),
                 )
             };
             if pipe == INVALID_HANDLE_VALUE {
@@ -570,9 +570,9 @@ mod server {
             // AppContainers also read what the server sends them; nothing
             // else is sent over the pipe than the modes set for their own
             // fields.
-            let attributes = super::pipe_security(pipe::CONTROL_CLIENT_ACCESS)?;
+            let mut attributes = super::pipe_security(pipe::CONTROL_CLIENT_ACCESS)?;
             let name = HSTRING::from(pipe::control_name()?);
-            let instance = |first: bool| {
+            let mut instance = |first: bool| {
                 let mut mode = (PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED) as u32;
                 if first {
                     // Fails when another program already made the pipe.
@@ -590,13 +590,13 @@ mod server {
                         MAX_LINE as u32,
                         MAX_LINE as u32,
                         0,
-                        Some(&attributes),
+                        Some(&mut attributes),
                     )
                 };
                 if pipe == INVALID_HANDLE_VALUE {
                     return Err(io::Error::last_os_error());
                 }
-                Ok(unsafe { File::from_raw_handle(pipe.0) })
+                Ok(unsafe { File::from_raw_handle(pipe) })
             };
             let connected = event()?;
             let open = Arc::new(AtomicUsize::new(0));
@@ -621,9 +621,9 @@ mod server {
 
         /// Waits for a client on `pipe`; returns whether one came.
         fn connect(pipe: &File, connected: &OwnedHandle) -> bool {
-            let pipe = HANDLE(pipe.as_raw_handle());
+            let pipe = pipe.as_raw_handle();
             let mut overlapped = OVERLAPPED {
-                hEvent: HANDLE(connected.as_raw_handle()),
+                hEvent: connected.as_raw_handle(),
                 ..Default::default()
             };
             if unsafe { ConnectNamedPipe(pipe, Some(&mut overlapped)) }.as_bool() {
@@ -634,7 +634,7 @@ mod server {
                 // call.
                 Some(ERROR_PIPE_CONNECTED) => true,
                 Some(ERROR_IO_PENDING) => {
-                    unsafe { GetOverlappedResult(pipe, &overlapped, &mut 0, true) }.as_bool()
+                    unsafe { GetOverlappedResult(pipe, &mut overlapped, &mut 0, true) }.as_bool()
                 }
                 _ => false,
             }
@@ -679,10 +679,10 @@ mod server {
 
         fn event() -> io::Result<OwnedHandle> {
             let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) };
-            if event.0.is_null() {
+            if event.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            Ok(unsafe { OwnedHandle::from_raw_handle(event.0) })
+            Ok(unsafe { OwnedHandle::from_raw_handle(event) })
         }
     }
 }

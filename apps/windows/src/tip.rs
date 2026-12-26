@@ -12,12 +12,14 @@ use kanaemi_core::{Chord, Event, Key, Mode, Modifiers, Output};
 use kanaemi_runtime::{Access, Field, Profile, registration_hint};
 use windows_core::*;
 
+use crate::com::answer;
 use crate::control::Tracker;
 use crate::focus::{self, Change};
 use crate::keys::{self, Keys, RawKey};
 use crate::listing::Page;
 use crate::per_thread::PerThread;
 use crate::pipe::{self, PipeSink};
+use crate::thread_bound::ThreadBound;
 use crate::ui_element::{CandidateList, Listed};
 use crate::{candidates, hint, indicator, input_scope, remote};
 
@@ -38,7 +40,7 @@ thread_local! {
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0
         && matches!(
-            wparam.0 as i32,
+            wparam as i32,
             WM_LBUTTONDOWN
                 | WM_RBUTTONDOWN
                 | WM_MBUTTONDOWN
@@ -59,7 +61,7 @@ fn watch_clicks() {
         return;
     }
     let hook = unsafe { SetWindowsHookExW(WH_MOUSE, Some(mouse_proc), None, GetCurrentThreadId()) };
-    if hook.0.is_null() {
+    if hook.is_null() {
         let error = Error::from_thread();
         tracing::warn!(%error, "clicks not watched");
     } else {
@@ -154,15 +156,15 @@ const ERASE_WAIT_MS: u64 = 1000;
     ITfFnConfigure,
     ITfFunction
 )]
-pub struct TextService {
-    state: Rc<State>,
-}
+pub struct TextService(ThreadBound<Rc<State>>);
 
 impl TextService {
     pub fn new() -> Self {
-        Self {
-            state: Rc::new(State::default()),
-        }
+        Self(ThreadBound::new(Rc::default()))
+    }
+
+    fn state(&self) -> Result<&Rc<State>> {
+        self.0.get().ok_or(RPC_E_WRONG_THREAD.into())
     }
 }
 
@@ -179,13 +181,15 @@ struct Edit {
 }
 
 #[implement(ITfEditSession)]
-struct Session {
+struct Session(ThreadBound<Editor>);
+
+struct Editor {
     state: Rc<State>,
     context: ITfContext,
     sink: ITfCompositionSink,
 }
 
-impl Session {
+impl Editor {
     fn set_text(&self, ec: TfEditCookie, text: &str) -> Result<()> {
         let composition = match self.state.composition(&self.context) {
             Some(composition) => composition,
@@ -210,7 +214,7 @@ impl Session {
         };
         let range = unsafe { composition.GetRange()? };
         let wide: Vec<u16> = text.encode_utf16().collect();
-        unsafe { range.SetText(ec, 0, wide.as_ptr(), wide.len() as i32) }.ok()?;
+        unsafe { range.SetText(ec, 0, Some(wide.as_ptr()), wide.len() as i32) }.ok()?;
         // The caret stays at the end: some applications draw no caret
         // inside a composition.
         caret_at_end(&self.context, ec, &range)
@@ -264,8 +268,12 @@ impl Session {
     /// own them.
     fn owner(&self) -> Option<HWND> {
         let viewed = unsafe { self.context.GetActiveView() }
-            .and_then(|view| unsafe { view.GetWnd() })
-            .ok();
+            .ok()
+            .and_then(|view| {
+                let mut window = HWND::default();
+                let told = unsafe { view.GetWnd(&mut window) };
+                told.is_ok().then_some(window)
+            });
         let focused = Some(unsafe { GetFocus() });
         let mut gui = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -287,11 +295,11 @@ impl Session {
         .into_iter()
         .flatten()
         .find_map(|window| {
-            if window.0.is_null() {
+            if window.is_null() {
                 return None;
             }
             let root = Some(unsafe { GetAncestor(window, GA_ROOT as u32) })
-                .filter(|r| !r.0.is_null())
+                .filter(|r| !r.is_null())
                 .unwrap_or(window);
             let mut process = 0;
             unsafe { GetWindowThreadProcessId(root, Some(&mut process)) };
@@ -382,49 +390,55 @@ impl Session {
 }
 
 impl ITfEditSession_Impl for Session_Impl {
-    fn DoEditSession(&self, ec: TfEditCookie) -> Result<()> {
+    fn DoEditSession(&self, ec: TfEditCookie) -> HRESULT {
         // Every edit waiting for this document, in the order they came: a
         // synchronous session runs ahead of an asynchronous one still
         // pending, and would otherwise put its text before the earlier.
         // Those of other documents wait for sessions of their own.
         guarded(Err(E_FAIL.into()), || {
+            let editor = self.0.get().ok_or(RPC_E_WRONG_THREAD)?;
             let mine: Vec<Edit> = {
-                let mut edits = self.state.edits.borrow_mut();
+                let mut edits = editor.state.edits.borrow_mut();
                 let (mine, others) = edits
                     .drain(..)
-                    .partition::<Vec<_>, _>(|(context, _)| *context == self.context);
+                    .partition::<Vec<_>, _>(|(context, _)| *context == editor.context);
                 edits.extend(others);
                 mine.into_iter().map(|(_, edit)| edit).collect()
             };
             for edit in mine {
-                self.apply(ec, edit)?;
+                editor.apply(ec, edit)?;
             }
             Ok(())
         })
+        .into()
     }
 }
 
 /// Reads whether the field at `context` asks not to be recorded, from its
 /// input scopes, which are read only in an edit session.
 #[implement(ITfEditSession)]
-struct ScopeSession {
+struct ScopeSession(ThreadBound<ScopeReader>);
+
+struct ScopeReader {
     state: Rc<State>,
     context: ITfContext,
 }
 
 impl ITfEditSession_Impl for ScopeSession_Impl {
-    fn DoEditSession(&self, ec: TfEditCookie) -> Result<()> {
+    fn DoEditSession(&self, ec: TfEditCookie) -> HRESULT {
         guarded(Err(E_FAIL.into()), || {
+            let reader = self.0.get().ok_or(RPC_E_WRONG_THREAD)?;
             // The focus may have gone elsewhere before the session ran.
-            if self.state.focused.borrow().as_ref() != Some(&self.context) {
+            if reader.state.focused.borrow().as_ref() != Some(&reader.context) {
                 return Ok(());
             }
-            let private = input_scope::asks_for_no_record(&input_scope::of(&self.context, ec));
-            if let Some(field) = self.state.field.borrow_mut().as_mut() {
+            let private = input_scope::asks_for_no_record(&input_scope::of(&reader.context, ec));
+            if let Some(field) = reader.state.field.borrow_mut().as_mut() {
                 field.set_private(private);
             }
             Ok(())
         })
+        .into()
     }
 }
 
@@ -530,7 +544,7 @@ impl State {
     /// erase text is let go, the core hears the text is gone. A key goes up
     /// only after the application handled its press.
     fn sent_key_up(self: &Rc<Self>, wparam: WPARAM, context: Option<&ITfContext>) {
-        if wparam.0 != usize::from(keys::VK_BACK) || self.erasing.get() == 0 {
+        if wparam != usize::from(keys::VK_BACK) || self.erasing.get() == 0 {
             return;
         }
         self.erasing.set(self.erasing.get() - 1);
@@ -586,24 +600,23 @@ impl State {
             hint: hint::wanted(output).map(registration_hint),
         };
         self.edits.borrow_mut().push_back((context.clone(), edit));
-        let session: ITfEditSession = Session {
+        let session: ITfEditSession = Session(ThreadBound::new(Editor {
             state: self.clone(),
             context: context.clone(),
             sink,
-        }
+        }))
         .into();
         let flags = if sync {
             (TF_ES_SYNC | TF_ES_READWRITE) as u32
         } else {
             (TF_ES_ASYNCDONTCARE | TF_ES_READWRITE) as u32
         };
-        let request =
-            |flags| unsafe { context.RequestEditSession(self.client_id.get(), &session, flags) };
-        let mut result = request(flags);
+        let mut result = self.request(context, &session, flags);
         // Some applications refuse to edit synchronously while handling a
         // key; the edit then runs as soon as they can, still before the next.
-        if sync && result == Ok(HRESULT(TF_E_SYNCHRONOUS)) {
-            result = request((TF_ES_ASYNCDONTCARE | TF_ES_READWRITE) as u32);
+        if sync && result == Ok(TF_E_SYNCHRONOUS) {
+            let flags = (TF_ES_ASYNCDONTCARE | TF_ES_READWRITE) as u32;
+            result = self.request(context, &session, flags);
         }
         let failure = match result {
             Ok(outcome) => outcome.is_err().then(|| Error::from(outcome)),
@@ -618,6 +631,20 @@ impl State {
             }
             tracing::warn!(%error, "edit session failed");
         }
+    }
+
+    /// Asks for `session` to run; the answer holds what came of it, when it
+    /// has run already.
+    fn request(
+        &self,
+        context: &ITfContext,
+        session: &ITfEditSession,
+        flags: u32,
+    ) -> Result<HRESULT> {
+        let mut outcome = S_OK;
+        unsafe { context.RequestEditSession(self.client_id.get(), session, flags, &mut outcome) }
+            .ok()?;
+        Ok(outcome)
     }
 
     /// The key a key sink was called with, `sink` naming the call.
@@ -674,13 +701,13 @@ impl State {
             return;
         };
         set(true);
-        let session: ITfEditSession = ScopeSession {
+        let session: ITfEditSession = ScopeSession(ThreadBound::new(ScopeReader {
             state: self.clone(),
             context: context.clone(),
-        }
+        }))
         .into();
         let flags = (TF_ES_ASYNCDONTCARE | TF_ES_READ) as u32;
-        let result = unsafe { context.RequestEditSession(self.client_id.get(), &session, flags) };
+        let result = self.request(context, &session, flags);
         let failure = match result {
             Ok(outcome) => outcome.is_err().then(|| Error::from(outcome)),
             Err(error) => Some(error),
@@ -786,9 +813,16 @@ fn selection_within(context: &ITfContext, ec: TfEditCookie, range: &ITfRange) ->
     else {
         return false;
     };
-    let start = unsafe { selected.CompareStart(ec, range, TF_ANCHOR_START) };
-    let end = unsafe { selected.CompareEnd(ec, range, TF_ANCHOR_END) };
-    matches!((start, end), (Ok(start), Ok(end)) if start >= 0 && end <= 0)
+    let (mut start, mut end) = (0, 0);
+    let compared = unsafe {
+        selected
+            .CompareStart(ec, range, TF_ANCHOR_START, &mut start)
+            .is_ok()
+            && selected
+                .CompareEnd(ec, range, TF_ANCHOR_END, &mut end)
+                .is_ok()
+    };
+    compared && start >= 0 && end <= 0
 }
 
 /// A top-level window of this thread that shows and is not the text
@@ -796,7 +830,7 @@ fn selection_within(context: &ITfContext, ec: TfEditCookie, range: &ITfRange) ->
 /// other call names.
 fn shown_window_of_this_thread() -> Option<HWND> {
     extern "system" fn found(window: HWND, out: LPARAM) -> BOOL {
-        let out = unsafe { &mut *(out.0 as *mut Option<HWND>) };
+        let out = unsafe { &mut *(out as *mut Option<HWND>) };
         let mut class = [0u16; 64];
         let len = unsafe { GetClassNameW(window, PWSTR(class.as_mut_ptr()), class.len() as i32) }
             as usize;
@@ -812,15 +846,15 @@ fn shown_window_of_this_thread() -> Option<HWND> {
         let _ = EnumThreadWindows(
             GetCurrentThreadId(),
             Some(found),
-            LPARAM(&mut out as *mut Option<HWND> as isize),
+            &mut out as *mut Option<HWND> as isize,
         );
     }
     out
 }
 
 fn raw_key(wparam: WPARAM, lparam: LPARAM, down: bool) -> RawKey {
-    let vk = wparam.0 as u16;
-    let scan = ((lparam.0 >> 16) & 0xff) as u16;
+    let vk = wparam as u16;
+    let scan = ((lparam >> 16) & 0xff) as u16;
     let held = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
     let mods = kanaemi_core::Modifiers {
         shift: held(keys::VK_SHIFT),
@@ -831,10 +865,10 @@ fn raw_key(wparam: WPARAM, lparam: LPARAM, down: bool) -> RawKey {
     RawKey {
         vk,
         scan,
-        extended: (lparam.0 >> 24) & 1 == 1,
+        extended: (lparam >> 24) & 1 == 1,
         down,
         // The key's state before this message: down already means a repeat.
-        repeat: down && (lparam.0 >> 30) & 1 == 1,
+        repeat: down && (lparam >> 30) & 1 == 1,
         mods,
         character: character(vk, scan, mods.shift),
         time_ms: unsafe { GetTickCount64() },
@@ -877,7 +911,8 @@ const SENT: usize = 0x4b41_4e41;
 
 /// Whether the key being handled is one the text service sent.
 fn sent_here() -> bool {
-    unsafe { GetMessageExtraInfo() }.0 as usize == SENT
+    let extra = unsafe { GetMessageExtraInfo() };
+    extra as usize == SENT
 }
 
 /// Sends `chord` to the application in place of the key pressed; returns
@@ -941,7 +976,13 @@ fn send_key(chord: Chord) -> bool {
     inputs.push(input(vk, false));
     inputs.push(input(vk, true));
     inputs.extend(held.iter().map(|&(vk, held)| input(vk, !held)));
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
     if sent as usize != inputs.len() {
         tracing::warn!(sent, inputs = inputs.len(), "keys not all sent");
         return false;
@@ -950,13 +991,13 @@ fn send_key(chord: Chord) -> bool {
 }
 
 impl ITfTextInputProcessor_Impl for TextService_Impl {
-    fn Activate(&self, ptim: Ref<ITfThreadMgr>, tid: TfClientId) -> Result<()> {
+    fn Activate(&self, ptim: Ref<ITfThreadMgr>, tid: TfClientId) -> HRESULT {
         ITfTextInputProcessorEx_Impl::ActivateEx(self, ptim, tid, 0)
     }
 
-    fn Deactivate(&self) -> Result<()> {
+    fn Deactivate(&self) -> HRESULT {
         guarded(Ok(()), || {
-            let state = &self.state;
+            let state = self.state()?;
             let context = state.focused_context();
             // The focus going writes the picks not yet written.
             state.dispatch(Event::FocusOut, context.as_ref(), false);
@@ -989,30 +1030,30 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             }
             Ok(())
         })
+        .into()
     }
 }
 
 impl ITfTextInputProcessorEx_Impl for TextService_Impl {
-    fn ActivateEx(&self, ptim: Ref<ITfThreadMgr>, tid: TfClientId, _flags: u32) -> Result<()> {
+    fn ActivateEx(&self, ptim: Ref<ITfThreadMgr>, tid: TfClientId, _flags: u32) -> HRESULT {
         guarded(Err(E_FAIL.into()), || {
             crate::init_logging();
-            let state = &self.state;
+            let state = self.state()?;
             let thread_mgr = ptim.ok()?.clone();
             let keystrokes: ITfKeystrokeMgr = thread_mgr.cast()?;
             let source: ITfSource = thread_mgr.cast()?;
             let key_sink: ITfKeyEventSink = self.to_interface();
             unsafe { keystrokes.AdviseKeyEventSink(tid, &key_sink, true) }.ok()?;
             let focus_sink: ITfThreadMgrEventSink = self.to_interface();
-            let cookie =
-                match unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &focus_sink) } {
-                    Ok(cookie) => cookie,
-                    Err(error) => {
-                        // A failed activation is not followed by Deactivate, so
-                        // nothing advised may stay behind.
-                        let _ = unsafe { keystrokes.UnadviseKeyEventSink(tid) };
-                        return Err(error);
-                    }
-                };
+            let mut cookie = 0;
+            let advised =
+                unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &focus_sink, &mut cookie) };
+            if advised.is_err() {
+                // A failed activation is not followed by Deactivate, so
+                // nothing advised may stay behind.
+                let _ = unsafe { keystrokes.UnadviseKeyEventSink(tid) };
+                return Err(advised.into());
+            }
             state.client_id.set(tid);
             // Held only once active: the sink is the text service itself.
             *state.sink.borrow_mut() = Some(self.to_interface());
@@ -1021,7 +1062,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 PROFILE.with_borrow_mut(PerThread::activate);
             }
             candidates::on_pick({
-                let state = Rc::downgrade(&self.state);
+                let state = Rc::downgrade(state);
                 move |row| {
                     if let Some(state) = state.upgrade() {
                         let context = state.focused_context();
@@ -1030,7 +1071,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
                 }
             });
             remote::attach({
-                let state = Rc::downgrade(&self.state);
+                let state = Rc::downgrade(state);
                 move |mode| {
                     // A field the focus has left is not the one the server
                     // meant.
@@ -1047,6 +1088,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             state.focus_in(context.as_ref());
             Ok(())
         })
+        .into()
     }
 }
 
@@ -1057,9 +1099,9 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         &self,
         ec: TfEditCookie,
         composition: Ref<ITfComposition>,
-    ) -> Result<()> {
+    ) -> HRESULT {
         guarded(Ok(()), || {
-            let state = &self.state;
+            let state = self.state()?;
             if let Some(ended) = composition.as_ref() {
                 let ended_in = state
                     .compositions
@@ -1088,60 +1130,66 @@ impl ITfCompositionSink_Impl for TextService_Impl {
                 // caret the click that ended it put elsewhere stays there.
                 let caret_inside = selection_within(&context, ec, &range);
                 let wide: Vec<u16> = text.encode_utf16().collect();
-                unsafe { range.SetText(ec, 0, wide.as_ptr(), wide.len() as i32) }.ok()?;
+                unsafe { range.SetText(ec, 0, Some(wide.as_ptr()), wide.len() as i32) }.ok()?;
                 if caret_inside {
                     caret_at_end(&context, ec, &range)?;
                 }
             }
             Ok(())
         })
+        .into()
     }
 }
 
 impl ITfThreadMgrEventSink_Impl for TextService_Impl {
-    fn OnInitDocumentMgr(&self, _document: Ref<ITfDocumentMgr>) -> Result<()> {
-        Ok(())
+    fn OnInitDocumentMgr(&self, _document: Ref<ITfDocumentMgr>) -> HRESULT {
+        S_OK
     }
 
-    fn OnUninitDocumentMgr(&self, _document: Ref<ITfDocumentMgr>) -> Result<()> {
-        Ok(())
+    fn OnUninitDocumentMgr(&self, _document: Ref<ITfDocumentMgr>) -> HRESULT {
+        S_OK
     }
 
-    fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, previous: Ref<ITfDocumentMgr>) -> Result<()> {
+    fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, previous: Ref<ITfDocumentMgr>) -> HRESULT {
         guarded(Ok(()), || {
+            let state = self.state()?;
             let previous = previous.as_ref().and_then(|d| unsafe { d.GetTop() }.ok());
-            self.state.focus_out(previous.as_ref());
+            state.focus_out(previous.as_ref());
             if let Some(focus) = focus.as_ref() {
                 let context = unsafe { focus.GetTop() }.ok();
-                self.state.focus_in(context.as_ref());
+                state.focus_in(context.as_ref());
             }
             Ok(())
         })
+        .into()
     }
 
-    fn OnPushContext(&self, _context: Ref<ITfContext>) -> Result<()> {
+    fn OnPushContext(&self, _context: Ref<ITfContext>) -> HRESULT {
         guarded(Ok(()), || {
-            self.state.stack_changed(None);
+            self.state()?.stack_changed(None);
             Ok(())
         })
+        .into()
     }
 
-    fn OnPopContext(&self, context: Ref<ITfContext>) -> Result<()> {
+    fn OnPopContext(&self, context: Ref<ITfContext>) -> HRESULT {
         guarded(Ok(()), || {
-            self.state.stack_changed(context.as_ref());
+            self.state()?.stack_changed(context.as_ref());
             Ok(())
         })
+        .into()
     }
 }
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
     /// The application went to the background or came back: the popups,
     /// topmost, would otherwise stay over the next application.
-    fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
+    fn OnSetFocus(&self, foreground: BOOL) -> HRESULT {
         guarded(Ok(()), || {
+            let state = self.state()?;
             if foreground.as_bool() {
-                if self.state.element.borrow().is_some() {
-                    self.state.listed.borrow().draw();
+                if state.element.borrow().is_some() {
+                    state.listed.borrow().draw();
                 }
                 hint::reveal();
             } else {
@@ -1151,6 +1199,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             }
             Ok(())
         })
+        .into()
     }
 
     // Some applications test a key before sending it, and send it only when
@@ -1161,13 +1210,14 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         context: Ref<ITfContext>,
         wparam: WPARAM,
         lparam: LPARAM,
-    ) -> Result<BOOL> {
-        guarded(Ok(false.into()), || {
+        eaten_out: *mut BOOL,
+    ) -> HRESULT {
+        let answered = guarded(Ok(false.into()), || {
             if sent_here() {
-                tracing::info!(vk = wparam.0, "sent key came back; passed on");
+                tracing::info!(vk = wparam, "sent key came back; passed on");
                 return Ok(false.into());
             }
-            let state = &self.state;
+            let state = self.state()?;
             // A key tested and eaten comes again to OnKeyDown, which reads
             // it as this press read it.
             let Some(event) = state.key(wparam, lparam, true, "test-down") else {
@@ -1177,10 +1227,11 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 tracing::info!("key tested eaten; handled when it comes again");
                 return Ok(true.into());
             }
-            state.tested.set(Some((wparam.0, lparam.0)));
+            state.tested.set(Some((wparam, lparam)));
             state.dispatch(event, context.as_ref(), true);
             Ok(false.into())
-        })
+        });
+        answer(eaten_out, answered)
     }
 
     fn OnTestKeyUp(
@@ -1188,31 +1239,39 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         context: Ref<ITfContext>,
         wparam: WPARAM,
         lparam: LPARAM,
-    ) -> Result<BOOL> {
-        guarded(Ok(false.into()), || {
-            let state = &self.state;
+        eaten_out: *mut BOOL,
+    ) -> HRESULT {
+        let answered = guarded(Ok(false.into()), || {
+            let state = self.state()?;
             if sent_here() {
                 // OnKeyUp may follow for the same release; it is counted once.
-                state.tested.set(Some((wparam.0, lparam.0)));
+                state.tested.set(Some((wparam, lparam)));
                 state.sent_key_up(wparam, context.as_ref());
                 return Ok(false.into());
             }
-            state.tested.set(Some((wparam.0, lparam.0)));
+            state.tested.set(Some((wparam, lparam)));
             if let Some(event) = state.key(wparam, lparam, false, "test-up") {
                 state.dispatch(event, context.as_ref(), false);
             }
             Ok(false.into())
-        })
+        });
+        answer(eaten_out, answered)
     }
 
-    fn OnKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
-        guarded(Ok(false.into()), || {
+    fn OnKeyDown(
+        &self,
+        context: Ref<ITfContext>,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        eaten_out: *mut BOOL,
+    ) -> HRESULT {
+        let answered = guarded(Ok(false.into()), || {
             if sent_here() {
-                tracing::info!(vk = wparam.0, "sent key came back; passed on");
+                tracing::info!(vk = wparam, "sent key came back; passed on");
                 return Ok(false.into());
             }
-            let state = &self.state;
-            if state.tested.take() == Some((wparam.0, lparam.0)) {
+            let state = self.state()?;
+            if state.tested.take() == Some((wparam, lparam)) {
                 return Ok(false.into());
             }
             let Some(event) = state.key(wparam, lparam, true, "down") else {
@@ -1221,15 +1280,22 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             let eaten = state.dispatch(event, context.as_ref(), true);
             tracing::info!(eaten, "key answered");
             Ok(eaten.into())
-        })
+        });
+        answer(eaten_out, answered)
     }
 
     /// A release is never eaten. The application saw the press, or the core
     /// held it back and types what it meant now, as the release ends it.
-    fn OnKeyUp(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
-        guarded(Ok(false.into()), || {
-            let state = &self.state;
-            if state.tested.take() == Some((wparam.0, lparam.0)) {
+    fn OnKeyUp(
+        &self,
+        context: Ref<ITfContext>,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        eaten_out: *mut BOOL,
+    ) -> HRESULT {
+        let answered = guarded(Ok(false.into()), || {
+            let state = self.state()?;
+            if state.tested.take() == Some((wparam, lparam)) {
                 return Ok(false.into());
             }
             if sent_here() {
@@ -1240,11 +1306,17 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 state.dispatch(event, context.as_ref(), false);
             }
             Ok(false.into())
-        })
+        });
+        answer(eaten_out, answered)
     }
 
-    fn OnPreservedKey(&self, _context: Ref<ITfContext>, _guid: *const GUID) -> Result<BOOL> {
-        Ok(false.into())
+    fn OnPreservedKey(
+        &self,
+        _context: Ref<ITfContext>,
+        _guid: *const GUID,
+        eaten: *mut BOOL,
+    ) -> HRESULT {
+        answer(eaten, Ok(false.into()))
     }
 }
 
@@ -1253,8 +1325,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 /// `ITfFnConfigure`. The language bar is left alone: it is where Windows
 /// shows input modes, and the IME shows its mode itself.
 impl ITfFunction_Impl for TextService_Impl {
-    fn GetDisplayName(&self) -> Result<BSTR> {
-        Ok(BSTR::from("設定"))
+    fn GetDisplayName(&self, name: *mut BSTR) -> HRESULT {
+        answer(name, Ok(BSTR::from("設定")))
     }
 }
 

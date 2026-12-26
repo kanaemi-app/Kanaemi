@@ -18,7 +18,7 @@ pub const CLSID_KANAEMI: GUID = GUID::from_u128(0x04448b65_d29f_4f36_84c7_5fdba9
 pub const PROFILE_KANAEMI: GUID = GUID::from_u128(0x33dc0029_2833_47af_b58e_3507230dc30a);
 /// What the candidate list is, to an application that draws it itself.
 pub const CANDIDATE_LIST_ELEMENT: GUID = GUID::from_u128(0x1915853b_4879_4e18_b9b3_465bbd7da083);
-const LANGID_JAPANESE: LANGID = LANGID(0x0411);
+const LANGID_JAPANESE: LANGID = 0x0411;
 /// What the text service is: a keyboard, and one that works in immersive
 /// applications and shows in the system tray.
 const CATEGORIES: [GUID; 3] = [
@@ -32,7 +32,21 @@ static MODULE: AtomicIsize = AtomicIsize::new(0);
 
 /// The DLL's own module, which owns the window classes it registers.
 pub fn instance() -> HINSTANCE {
-    HINSTANCE(MODULE.load(Ordering::Relaxed) as *mut c_void)
+    MODULE.load(Ordering::Relaxed) as HINSTANCE
+}
+
+/// Answers a call that hands its result to `out`. The memory there may hold
+/// anything, so it is written over, not dropped.
+pub(crate) fn answer<T>(out: *mut T, result: Result<T>) -> HRESULT {
+    match result {
+        Ok(_) if out.is_null() => E_POINTER,
+        Ok(value) => {
+            // SAFETY: the caller made room for a `T`, as COM asks of it.
+            unsafe { out.write(value) };
+            S_OK
+        }
+        Err(error) => error.into(),
+    }
 }
 
 #[implement(IClassFactory)]
@@ -52,15 +66,15 @@ impl IClassFactory_Impl for Factory_Impl {
         unsafe { unknown.query(riid, ppv).ok() }
     }
 
-    fn LockServer(&self, _lock: BOOL) -> Result<()> {
-        Ok(())
+    fn LockServer(&self, _lock: BOOL) -> HRESULT {
+        S_OK
     }
 }
 
 #[unsafe(no_mangle)]
 extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH as u32 {
-        MODULE.store(module.0 as isize, Ordering::Relaxed);
+        MODULE.store(module as isize, Ordering::Relaxed);
     }
     true.into()
 }
@@ -97,9 +111,11 @@ extern "system" fn DllRegisterServer() -> HRESULT {
 extern "system" fn DllUnregisterServer() -> HRESULT {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED as u32);
-        if let Ok(categories) =
-            CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
-        {
+        if let Ok(categories) = CoCreateInstance::<_, ITfCategoryMgr>(
+            &CLSID_TF_CategoryMgr,
+            None,
+            CLSCTX_INPROC_SERVER as u32,
+        ) {
             for category in CATEGORIES {
                 let _ = categories.UnregisterCategory(&CLSID_KANAEMI, &category, &CLSID_KANAEMI);
             }
@@ -109,7 +125,7 @@ extern "system" fn DllUnregisterServer() -> HRESULT {
         if let Ok(profiles) = CoCreateInstance::<_, ITfInputProcessorProfiles>(
             &CLSID_TF_InputProcessorProfiles,
             None,
-            CLSCTX_INPROC_SERVER,
+            CLSCTX_INPROC_SERVER as u32,
         ) {
             let _ = profiles.Unregister(&CLSID_KANAEMI);
         }
@@ -131,7 +147,7 @@ pub(crate) fn pin() -> Result<()> {
     unsafe {
         GetModuleHandleExW(
             (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN) as u32,
-            PCWSTR(instance().0 as *const u16),
+            PCWSTR(instance() as *const u16),
             &mut module,
         )
     }
@@ -160,17 +176,25 @@ fn module_wide_path() -> Vec<u16> {
 fn set_value(key: HKEY, name: PCWSTR, value: &[u16]) -> Result<()> {
     let mut data = value.to_vec();
     data.push(0);
-    let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 2) };
-    status(unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(bytes)) })
+    status(unsafe {
+        RegSetValueExW(
+            key,
+            name,
+            None,
+            REG_SZ,
+            Some(data.as_ptr().cast()),
+            size_of_val(data.as_slice()) as u32,
+        )
+    })
 }
 
 /// The registry's answer, as an error unless it succeeded.
 fn status(status: LSTATUS) -> Result<()> {
-    if status.0 == 0 {
+    if status == 0 {
         Ok(())
     } else {
         // `HRESULT_FROM_WIN32`: windows-core converts no Win32 error code.
-        Err(HRESULT((status.0 as u32 & 0xffff | 0x8007_0000) as i32).into())
+        Err(HRESULT((status as u32 & 0xffff | 0x8007_0000) as i32).into())
     }
 }
 
@@ -183,7 +207,7 @@ fn register() -> Result<()> {
             None,
             None,
             REG_OPTION_NON_VOLATILE as u32,
-            ACCESS_MASK(KEY_WRITE as u32),
+            KEY_WRITE as u32,
             None,
             &mut key,
             None,
@@ -203,8 +227,11 @@ fn register() -> Result<()> {
     written?;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED as u32);
-        let profiles: ITfInputProcessorProfileMgr =
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+        let profiles: ITfInputProcessorProfileMgr = CoCreateInstance(
+            &CLSID_TF_InputProcessorProfiles,
+            None,
+            CLSCTX_INPROC_SERVER as u32,
+        )?;
         let name: Vec<u16> = NAME.encode_utf16().collect();
         profiles
             .RegisterProfile(
@@ -223,7 +250,7 @@ fn register() -> Result<()> {
             )
             .ok()?;
         let categories: ITfCategoryMgr =
-            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
+            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER as u32)?;
         for category in CATEGORIES {
             categories
                 .RegisterCategory(&CLSID_KANAEMI, &category, &CLSID_KANAEMI)

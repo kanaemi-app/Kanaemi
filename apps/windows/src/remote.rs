@@ -77,7 +77,7 @@ pub fn attach(set_mode: impl Fn(Mode) + 'static) {
     WINDOW.set(Some(window));
     lock(&THREADS).push(Waiting {
         thread: unsafe { GetCurrentThreadId() },
-        window: window.0 as isize,
+        window: window as isize,
         modes: VecDeque::new(),
     });
 }
@@ -170,9 +170,8 @@ fn hand_over(line: &str, outbox: &Outbox) -> bool {
                     waiting.modes.pop_front();
                 }
                 waiting.modes.push_back((request, mode, by));
-                let window = HWND(waiting.window as *mut _);
-                unsafe { PostMessageW(Some(window), WM_MODES_WAITING, WPARAM(0), LPARAM(0)) }
-                    .as_bool()
+                let window = waiting.window as HWND;
+                unsafe { PostMessageW(Some(window), WM_MODES_WAITING, 0, 0) }.as_bool()
             })
     };
     if !posted {
@@ -228,7 +227,7 @@ fn create() -> windows_core::Result<HWND> {
             None,
         )
     };
-    if window.0.is_null() {
+    if window.is_null() {
         return Err(windows_core::Error::from_thread());
     }
     Ok(window)
@@ -245,7 +244,7 @@ extern "system" fn procedure(
         if catch_unwind(AssertUnwindSafe(set_waiting_modes)).is_err() {
             tracing::warn!("setting a mode from outside panicked");
         }
-        return LRESULT(0);
+        return 0;
     }
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }

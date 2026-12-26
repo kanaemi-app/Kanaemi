@@ -64,10 +64,11 @@ mod read {
             Some(range) => range,
             None => unsafe { context.GetStart(ec)? },
         };
-        let mut value = unsafe { property.GetValue(ec, &range)? };
+        let mut value = VARIANT::default();
+        unsafe { property.GetValue(ec, &range, &mut value) }.ok()?;
         let unknown = unsafe {
             let inner = &value.Anonymous.Anonymous;
-            if inner.vt == VARTYPE(VT_UNKNOWN as u16) {
+            if inner.vt == VT_UNKNOWN as u16 {
                 (*inner.Anonymous.punkVal).clone()
             } else {
                 None

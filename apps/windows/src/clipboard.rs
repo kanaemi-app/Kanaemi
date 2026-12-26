@@ -18,7 +18,7 @@ pub(crate) fn read() -> Option<String> {
 
 fn read_open() -> Option<String> {
     let memory = unsafe { GetClipboardData(CF_UNICODETEXT as u32) };
-    if memory.0.is_null() {
+    if memory.is_null() {
         return None;
     }
     let start = unsafe { GlobalLock(memory) } as *const u16;

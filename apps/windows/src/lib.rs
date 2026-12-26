@@ -50,6 +50,7 @@ mod popup;
 mod registration;
 #[cfg(windows)]
 mod remote;
+mod thread_bound;
 #[cfg(windows)]
 mod tip;
 #[cfg(windows)]
