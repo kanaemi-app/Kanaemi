@@ -6,9 +6,11 @@
 //! on the connection's executor, so they live on a thread of their own that
 //! the methods ask through a channel.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -16,7 +18,7 @@ use std::time::{Duration, Instant};
 use kanaemi_core::Event;
 use kanaemi_linux::keys::{self, Keys, RELEASE_MASK};
 use kanaemi_linux::reply::{self, Reply, Signal};
-use kanaemi_runtime::{Field, Profile};
+use kanaemi_runtime::{CONTEXT_CHARS, Field, Profile};
 use zbus::names::BusName;
 use zbus::object_server::ObjectServer;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
@@ -39,6 +41,39 @@ struct Context {
     private: bool,
     /// Whether the client reads a forwarded key by its code.
     keys_by_code: bool,
+    /// What the client tells of the text around the caret, which the field
+    /// reads when a conversion ranks.
+    surrounding: Rc<RefCell<Surrounding>>,
+}
+
+impl Context {
+    /// Whether the text the field holds may be taken at all.
+    fn reads_text(&self) -> bool {
+        !self.password && !self.private
+    }
+}
+
+/// The text before the caret as the client last told it, and for which
+/// field. The one engine moves between fields, and ibus-daemon repeats the
+/// text only when it changes: so what a field told is kept while another
+/// has the focus, read again when the focus comes back, and never read for
+/// another field, which may be one that tells nothing. Another field that
+/// holds the same text at the same place is not told apart from one that
+/// tells nothing, and ranks by the committed text instead: safer than
+/// ranking a field that tells nothing by what another held.
+#[derive(Default)]
+struct Surrounding {
+    /// The field with the focus, as `FocusInId` names it.
+    focused: Option<String>,
+    /// The field last told of, and the end of its text before the caret.
+    told: Option<(String, String)>,
+}
+
+impl Surrounding {
+    fn before_caret(&self) -> Option<String> {
+        let (field, text) = self.told.as_ref()?;
+        (Some(field) == self.focused.as_ref()).then(|| text.clone())
+    }
 }
 
 /// Everything the engines share, on the thread that owns it.
@@ -75,13 +110,46 @@ impl Shell {
     }
 
     fn create(&mut self, id: u32) {
+        let surrounding = Rc::new(RefCell::new(Surrounding::default()));
+        let mut field = kanaemi_linux::new_field(&self.profile);
+        field.set_text_before_caret({
+            let surrounding = Rc::clone(&surrounding);
+            move || surrounding.borrow().before_caret()
+        });
         let context = Context {
-            field: kanaemi_linux::new_field(&self.profile),
+            field,
             password: false,
             private: false,
             keys_by_code: false,
+            surrounding,
         };
         self.contexts.insert(id, context);
+    }
+
+    /// Takes the text around the caret as the client tells it, for the
+    /// field in focus: the end of what is before the caret, or before the
+    /// selection, is kept. What a password field or one not to be recorded
+    /// holds is dropped.
+    fn set_surrounding_text(&mut self, id: u32, text: Option<String>, cursor: u32, anchor: u32) {
+        if let Some(context) = self.contexts.get(&id) {
+            let before = text.filter(|_| context.reads_text()).map(|text| {
+                let caret = cursor.min(anchor) as usize;
+                text.chars()
+                    .take(caret)
+                    .skip(caret.saturating_sub(CONTEXT_CHARS))
+                    .collect::<String>()
+            });
+            let mut surrounding = context.surrounding.borrow_mut();
+            surrounding.told = surrounding.focused.clone().zip(before);
+        }
+    }
+
+    /// Takes which field the focus is in, as `FocusInId` names it: none
+    /// when the focus comes without a name.
+    fn set_field(&mut self, id: u32, field: Option<String>) {
+        if let Some(context) = self.contexts.get(&id) {
+            context.surrounding.borrow_mut().focused = field;
+        }
     }
 
     /// Feeds one event to the context's field and says what to tell IBus.
@@ -141,6 +209,9 @@ impl Shell {
         context.private = private;
         context.field.set_private(private);
         let changed = std::mem::replace(&mut context.password, password) != password;
+        if !context.reads_text() {
+            context.surrounding.borrow_mut().told = None;
+        }
         (changed && self.focused == Some(id)).then(|| self.focus_in(id))
     }
 
@@ -494,18 +565,28 @@ impl Engine {
 
     async fn focus_in(&self) {
         let id = self.id;
+        self.shell.ask(move |shell| shell.set_field(id, None));
+        self.enter();
+    }
+
+    async fn focus_in_id(&self, object_path: &str, client: &str) {
+        let id = self.id;
+        let client = client.to_owned();
+        let field = object_path.to_owned();
+        self.shell.ask(move |shell| {
+            shell.set_client(id, &client);
+            shell.set_field(id, Some(field));
+        });
+        self.enter();
+    }
+
+    fn enter(&self) {
+        let id = self.id;
         self.shell.tell(id, move |shell| {
             let reply = shell.focus_in(id);
             shell.register_menu(id);
             Some(reply)
         });
-    }
-
-    async fn focus_in_id(&self, _object_path: &str, client: &str) {
-        let id = self.id;
-        let client = client.to_owned();
-        self.shell.ask(move |shell| shell.set_client(id, &client));
-        self.focus_in().await;
     }
 
     async fn focus_out(&self) {
@@ -552,7 +633,16 @@ impl Engine {
     async fn cursor_down(&self) {}
     async fn process_hand_writing_event(&self, _coordinates: Vec<f64>) {}
     async fn cancel_hand_writing(&self, _strokes: u32) {}
-    async fn set_surrounding_text(&self, _text: Value<'_>, _cursor: u32, _anchor: u32) {}
+    /// The client tells the text around the caret, in characters, whenever
+    /// it changes.
+    async fn set_surrounding_text(&self, text: Value<'_>, cursor: u32, anchor: u32) {
+        let text = ibus::text_of(&text);
+        let id = self.id;
+        self.shell.ask(move |shell| {
+            shell.set_surrounding_text(id, text, cursor, anchor);
+        });
+    }
+
     async fn panel_extension_received(&self, _event: Value<'_>) {}
     async fn panel_extension_register_keys(&self, _data: Value<'_>) {}
 
@@ -562,10 +652,11 @@ impl Engine {
         true
     }
 
-    /// The text around the cursor is not used.
+    /// The text around the caret ranks the candidates, so IBus is to pass
+    /// it on.
     #[zbus(property)]
     fn active_surrounding_text(&self) -> bool {
-        false
+        true
     }
 
     #[zbus(property)]
@@ -654,4 +745,39 @@ pub fn run(dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     for _ in zbus::blocking::MessageIterator::from(zbus::blocking::Connection::from(connection)) {}
     tracing::info!("IBus went away");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(focused: Option<&str>, field: &str) -> Surrounding {
+        Surrounding {
+            focused: focused.map(str::to_owned),
+            told: Some((field.to_owned(), "鉄道の".to_owned())),
+        }
+    }
+
+    #[test]
+    fn the_text_told_for_the_field_in_focus_is_read() {
+        assert_eq!(
+            told(Some("/a"), "/a").before_caret().as_deref(),
+            Some("鉄道の")
+        );
+    }
+
+    #[test]
+    fn the_text_told_for_another_field_is_not_read() {
+        assert_eq!(told(Some("/b"), "/a").before_caret(), None);
+        assert_eq!(told(None, "/a").before_caret(), None);
+    }
+
+    #[test]
+    fn nothing_is_read_until_a_field_tells() {
+        let surrounding = Surrounding {
+            focused: Some("/a".to_owned()),
+            told: None,
+        };
+        assert_eq!(surrounding.before_caret(), None);
+    }
 }

@@ -13,8 +13,8 @@ use std::time::Duration;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use kanaemi_core::{Chord, Event, Key, KeyEvent, KeyKind, Modifiers, Output};
-use kanaemi_runtime::{Field, LoggedChord, Profile, masked};
-use objc2::rc::{Allocated, Retained};
+use kanaemi_runtime::{CONTEXT_CHARS, Field, LoggedChord, Profile, masked};
+use objc2::rc::{Allocated, Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
@@ -296,7 +296,18 @@ define_class!(
                     marked: Cell::new(false),
                     shown: RefCell::new(String::new()),
                 });
-                unsafe { msg_send![super(this), initWithServer: server, delegate: delegate, client: client] }
+                let this: Option<Retained<Self>> = unsafe {
+                    msg_send![super(this), initWithServer: server, delegate: delegate, client: client]
+                };
+                if let Some(this) = &this {
+                    // Weak: the field is the controller's own.
+                    let controller = Weak::from_retained(this);
+                    this.ivars()
+                        .field
+                        .borrow_mut()
+                        .set_text_before_caret(move || controller.load()?.text_before_caret());
+                }
+                this
             })
         }
 
@@ -566,6 +577,24 @@ impl KanaemiController {
         input_monitoring::note();
         accessibility::note();
         follow_hold();
+    }
+
+    /// The text the client holds before the caret, or before the preedit
+    /// while one is marked, as far back as a conversion looks; `None` when
+    /// the client cannot tell where the caret is, or marks nothing while
+    /// the preedit is marked, as its text is then not to be trusted.
+    fn text_before_caret(&self) -> Option<String> {
+        let client: Option<Retained<AnyObject>> = unsafe { msg_send![self, client] };
+        let client = client?;
+        let end = if self.ivars().marked.get() {
+            marked_range(&client)?.location
+        } else {
+            let selection: NSRange = unsafe { msg_send![&*client, selectedRange] };
+            (selection.location != NSNotFound as usize).then_some(selection.location)?
+        };
+        // UTF-16 units: a character is at most two.
+        let start = end.saturating_sub(2 * CONTEXT_CHARS);
+        text_in(&client, NSRange::new(start, end - start))
     }
 
     /// Tells the field which application `client` is in.

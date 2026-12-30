@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use kanaemi_config::{DictionarySource, Files};
 use kanaemi_core::{Candidate, Config, Converter, Effect, Event, Mode};
-use kanaemi_engine::{Engine, Functions, LineSink, Selections};
+use kanaemi_engine::{Engine, Functions, LineSink, Selections, TextBeforeCaret};
 use kanaemi_functions::LuauFunctions;
 
 use crate::control::{ControlPort, ControlRequest};
@@ -368,6 +368,10 @@ pub(crate) struct SharedEngine(Rc<RefCell<Engine>>);
 impl SharedEngine {
     pub(crate) fn without_functions<T>(&self, run: impl FnOnce() -> T) -> T {
         self.0.borrow().without_functions(run)
+    }
+
+    pub(crate) fn set_text_before_caret(&self, read: Option<TextBeforeCaret>) {
+        self.0.borrow_mut().set_text_before_caret(read);
     }
 }
 

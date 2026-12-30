@@ -58,6 +58,17 @@ fn text_with(text: &str, attributes: Vec<Value<'static>>) -> Value<'static> {
     )
 }
 
+/// The text of an `IBusText` IBus sent; `None` for a value of another shape.
+pub fn text_of(value: &Value<'_>) -> Option<String> {
+    let Value::Structure(structure) = value else {
+        return None;
+    };
+    match structure.fields() {
+        [Value::Str(name), _, Value::Str(text), ..] if name == "IBusText" => Some(text.to_string()),
+        _ => None,
+    }
+}
+
 /// A candidate's text, what follows the candidate greyed. A panel that
 /// draws no attributes, as GNOME Shell's, shows it all alike.
 fn candidate(item: &Item, selected: bool) -> Value<'static> {
@@ -139,6 +150,14 @@ mod tests {
             Value::Structure(structure) => structure.into_fields(),
             other => panic!("not a structure: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_text_of_an_ibus_text_is_read_back_and_of_nothing_else() {
+        assert_eq!(text_of(&text("鉄道の")).as_deref(), Some("鉄道の"));
+        assert_eq!(text_of(&preedit("›かな")).as_deref(), Some("›かな"));
+        assert_eq!(text_of(&Value::from("鉄道の")), None);
+        assert_eq!(text_of(&lookup_table(&[], 0)), None);
     }
 
     #[test]

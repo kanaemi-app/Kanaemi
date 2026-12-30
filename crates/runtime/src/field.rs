@@ -1,9 +1,11 @@
 //! One input field's core, kept in step with the profile every field shares.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kanaemi_core::{Core, Effect, Event, Output};
+use kanaemi_engine::TextBeforeCaret;
 
 use crate::profile::SharedEngine;
 use crate::{LoggedEvent, LoggedOutput, Profile};
@@ -18,12 +20,17 @@ pub struct Field {
     /// The settings the core was built from.
     generation: u64,
     private: bool,
+    /// Whether the field takes a secret, as the focus came in.
+    password: bool,
     /// The application the field is in, told again to a core built anew.
     application: String,
     /// Whether the host can send keys, told again to a core built anew.
     sends_keys: bool,
     /// Reads the text on the clipboard when the core asks for it.
     clipboard: Option<Clipboard>,
+    /// Reads the text the application holds before the caret when a
+    /// conversion ranks by it.
+    before_caret: Option<TextBeforeCaret>,
 }
 
 type Clipboard = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -37,10 +44,21 @@ impl Field {
             engine: profile.converter(),
             generation: profile.generation(),
             private: false,
+            password: false,
             application: String::new(),
             sends_keys: true,
             clipboard: None,
+            before_caret: None,
         }
+    }
+
+    /// Gives how to read the text the application holds before the caret,
+    /// `None` when it cannot tell; the conversion is then ranked against
+    /// what the IME committed to the field. It is read when a conversion
+    /// ranks, once an event at most, and never in a password field or one
+    /// that asks not to be recorded.
+    pub fn set_text_before_caret(&mut self, read: impl Fn() -> Option<String> + 'static) {
+        self.before_caret = Some(Rc::new(read));
     }
 
     /// Tells which application the field is in, as the host names it; the
@@ -74,9 +92,11 @@ impl Field {
         let mut field = Self {
             id: self.id,
             private: self.private,
+            password: self.password,
             application: self.application.clone(),
             sends_keys: self.sends_keys,
             clipboard: self.clipboard.clone(),
+            before_caret: self.before_caret.clone(),
             ..Self::new(profile)
         };
         field.core.set_application(&field.application);
@@ -140,12 +160,19 @@ impl Field {
 
     fn run(&mut self, profile: &mut Profile, event: Event, learn_typed: bool) -> Output {
         let before = self.core.mode();
-        if let Event::FocusIn { .. } = event {
+        if let Event::FocusIn { password } = event {
+            self.password = password;
             profile.reload_if_changed();
             if self.generation != profile.generation() {
                 *self = self.rebuilt(profile);
             }
         }
+        // Offered anew with each event, so a conversion ranks by the text as
+        // it is when the key comes; what a secret field or a private one
+        // holds is not read at all.
+        let readable = !self.private && !self.password;
+        self.engine
+            .set_text_before_caret(self.before_caret.clone().filter(|_| readable));
         let mut output = self.core.handle(event);
         if output.paste
             && let Some(read) = &self.clipboard
@@ -222,12 +249,13 @@ impl Field {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::SystemTime;
 
     use kanaemi_config::{
-        DICTIONARY_DIR, FILE_NAME, FUNCTIONS_DIR, SELECTIONS_FILE, USER_CUSTOM_FILE,
+        DICTIONARY_DIR, FILE_NAME, FUNCTIONS_DIR, MODEL_FILE, SELECTIONS_FILE, USER_CUSTOM_FILE,
     };
     use kanaemi_core::{Converter, Effect, Key, KeyEvent, KeyKind, Mode, Modifiers};
 
@@ -690,6 +718,88 @@ mod tests {
             kind: KeyKind::Press,
             time_ms: 0,
         })
+    }
+
+    /// A folder with a dictionary and a ranking model, so converting ranks
+    /// by the text before the caret.
+    fn ranked_dir(name: &str) -> PathBuf {
+        let dir = picks_dir(name);
+        fs::write(
+            dir.join(MODEL_FILE),
+            kanaemi_bench_support::ranking_model(10),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// How often the text before the caret was read while きしゃ was
+    /// converted in a field `prepare` set up, with the focus coming in as
+    /// `focus_in` tells.
+    fn reads_while_converting(
+        dir: &Path,
+        focus_in: Event,
+        prepare: impl FnOnce(&mut Field),
+    ) -> usize {
+        let mut profile = Profile::open(dir);
+        let mut field = Field::new(&profile);
+        let reads = Rc::new(Cell::new(0));
+        field.set_text_before_caret({
+            let reads = reads.clone();
+            move || {
+                reads.set(reads.get() + 1);
+                Some("鉄道の".to_owned())
+            }
+        });
+        prepare(&mut field);
+        field.handle(&mut profile, focus_in);
+        field.handle(&mut profile, press(Key::Kana));
+        typ(&mut field, &mut profile, ";kisha");
+        assert_eq!(reads.get(), 0, "not read while typing");
+        field.handle(&mut profile, press(Key::Space));
+        reads.get()
+    }
+
+    #[test]
+    fn the_text_before_the_caret_is_read_once_when_a_conversion_ranks() {
+        let dir = ranked_dir("before-caret");
+        assert_eq!(reads_while_converting(&dir, FOCUS_IN, |_| {}), 1);
+    }
+
+    #[test]
+    fn the_text_before_the_caret_is_not_read_in_a_field_that_asks_not_to_be_recorded() {
+        let dir = ranked_dir("before-caret-private");
+        let reads = reads_while_converting(&dir, FOCUS_IN, |field| field.set_private(true));
+        assert_eq!(reads, 0);
+    }
+
+    #[test]
+    fn the_text_before_the_caret_is_not_read_in_a_password_field() {
+        let dir = ranked_dir("before-caret-password");
+        let password = Event::FocusIn { password: true };
+        assert_eq!(reads_while_converting(&dir, password, |_| {}), 0);
+    }
+
+    #[test]
+    fn the_text_before_the_caret_is_read_again_after_the_settings_changed() {
+        let dir = ranked_dir("before-caret-reloaded");
+        let mut profile = Profile::open(&dir);
+        let mut field = Field::new(&profile);
+        let reads = Rc::new(Cell::new(0));
+        field.set_text_before_caret({
+            let reads = reads.clone();
+            move || {
+                reads.set(reads.get() + 1);
+                None
+            }
+        });
+        field.handle(&mut profile, FOCUS_IN);
+        field.handle(&mut profile, Event::FocusOut);
+        change_settings(&dir, "mode_indicator = false\n");
+        field.handle(&mut profile, FOCUS_IN);
+        field.handle(&mut profile, press(Key::Kana));
+        typ(&mut field, &mut profile, ";kisha");
+        field.handle(&mut profile, press(Key::Space));
+        assert_eq!(reads.get(), 1);
     }
 
     #[test]
