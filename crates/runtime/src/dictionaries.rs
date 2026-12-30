@@ -393,7 +393,19 @@ mod tests {
         .unwrap();
         let base = RankingModel::open(dir.join(MODEL_FILE)).unwrap();
         let mut weights = vec![0.0; 1024];
-        for i in kanaemi_engine::context_feature_indices("鉄道の", "汽車", 10) {
+        let input = kanaemi_engine::RankingInput {
+            reading: "きしゃ",
+            history: &[],
+            context: "鉄道の",
+        };
+        let candidate = kanaemi_engine::CandidateFacts {
+            surface: "汽車".into(),
+            dictionary: 0,
+            cost: 0,
+            built: false,
+            template: None,
+        };
+        for i in kanaemi_engine::context_feature_indices(&input, &candidate, 10) {
             weights[i] = 10.0;
         }
         let context = ContextModel::from_weights(&base, 10, weights).unwrap();

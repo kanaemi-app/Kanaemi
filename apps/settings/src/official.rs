@@ -507,7 +507,7 @@ mod tests {
             .to_bytes();
         let mut base = entry("base", BASE, Some(&model));
         base.context_model = Some(Model {
-            format: 1,
+            format: CONTEXT_MODEL_FORMAT_VERSION,
             sha256: hex(&text_digest(&context)),
         });
         let packed = |bytes: &[u8]| {
@@ -529,7 +529,7 @@ mod tests {
         assert_eq!(base.status(&dir), Status::Current);
         fs::remove_file(dir.join(kanaemi_config::CONTEXT_MODEL_FILE)).unwrap();
         assert_eq!(base.status(&dir), Status::Outdated);
-        base.context_model.as_mut().unwrap().format = 2;
+        base.context_model.as_mut().unwrap().format = CONTEXT_MODEL_FORMAT_VERSION + 1;
         assert!(base.refusal().is_some());
     }
 
