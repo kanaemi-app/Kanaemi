@@ -690,17 +690,17 @@ impl Engine {
         let tie = |a: &Found, b: &Found| key(a).cmp(&key(b));
         if let Some(model) = self.ranking_model() {
             let input = self.input(reading);
-            let context_model = self.context_model.as_ref().filter(|m| m.is_for(model));
-            let context_features = context_model.map(|m| m.prepare(input.context));
+            let context_model = self
+                .context_model
+                .as_ref()
+                .filter(|m| m.is_for(model))
+                .map(|m| (m, m.prepare(&input)));
             let mut scored: Vec<(f32, Found)> = all
                 .into_iter()
                 .map(|f| {
-                    let residual = context_model.map_or(0.0, |m| {
-                        m.score_prepared(
-                            context_features.as_deref().unwrap_or_default(),
-                            f.facts.recorded(reading).1,
-                        )
-                    });
+                    let residual = context_model
+                        .as_ref()
+                        .map_or(0.0, |(m, parts)| m.score_prepared(parts, &f.facts));
                     let total = model.score_candidate(&input, &f.facts) + residual;
                     if let Some(t) = trace.as_deref_mut() {
                         let mut features = model.features(&input, &f.facts);

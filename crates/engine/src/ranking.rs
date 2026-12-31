@@ -2,8 +2,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-/// How much of the field's committed text a conversion looks back on.
-pub const CONTEXT_CHARS: usize = 32;
+/// How much of the field's committed text a conversion looks back on. The
+/// base model reads only its last few characters; the context residual reads
+/// all of it.
+pub const CONTEXT_CHARS: usize = 128;
 /// How many commits the history keeps, and the model counts within.
 pub const HISTORY_LEN: usize = 300;
 
@@ -499,6 +501,22 @@ mod tests {
         }
         let g = got.iter().filter(|f| f.starts_with("g|")).count();
         assert_eq!(g, 6, "each distinct character of the last eight once");
+    }
+
+    #[test]
+    fn the_base_reads_only_the_last_eight_characters_however_long_the_context_is() {
+        let candidate = facts("記者", 0, 0, false);
+        let near = "鉄道の話の続き。";
+        let far = format!("{}{near}", "遠".repeat(CONTEXT_CHARS));
+        let input = |context| RankingInput {
+            reading: "きしゃ",
+            history: &[],
+            context,
+        };
+        assert_eq!(
+            features(&input(&far), &candidate),
+            features(&input(near), &candidate)
+        );
     }
 
     #[test]
