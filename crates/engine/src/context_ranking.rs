@@ -767,6 +767,61 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_history_scale_counts_over_a_file_of_either_format() {
+        let mut b = b"KANAEMIM".to_vec();
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&[16, 0, 0, 0]);
+        b.extend_from_slice(&1.0f32.to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        let mut weights = vec![0.0f32; 1 << 16];
+        for (feature, weight) in [("hl\u{1f}1", 5.0), ("s\u{1f}汽車", 1.0)] {
+            weights[crate::ranking::feature_index(feature, 16)] = weight;
+        }
+        let body: Vec<u8> = weights.iter().flat_map(|w| w.to_le_bytes()).collect();
+        b.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&body).to_le_bytes());
+        b.extend(body);
+        let base = Arc::new(RankingModel::from_bytes(b).unwrap());
+
+        let body: Vec<u8> = (0..1024).flat_map(|_| 0.0f32.to_le_bytes()).collect();
+        let mut format_2 = MAGIC.to_vec();
+        format_2.extend_from_slice(&2u32.to_le_bytes());
+        format_2.extend_from_slice(&[10, 0, 0, 0]);
+        format_2.extend_from_slice(&base.fingerprint().to_le_bytes());
+        format_2.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&body).to_le_bytes());
+        format_2.extend_from_slice(&body);
+        let format_2 = Arc::new(ContextModel::from_bytes(&format_2).unwrap());
+        let format_3 =
+            Arc::new(ContextModel::from_weights(&base, 10, vec![0.0; 1024], 0.0).unwrap());
+
+        let dictionary = TextDictionary::parse("きしゃ\t記者\t\t0\nきしゃ\t汽車\t\t0").0;
+        let mut engine = Engine::new(
+            [Slot::Dictionary(Box::new(dictionary))],
+            TextDictionary::default(),
+            Discard,
+        );
+        engine.set_model(Some(base));
+        engine.learn(&Effect::Committed {
+            reading: "きしゃ".into(),
+            okurigana: None,
+            surface: "記者".into(),
+        });
+        let first = |engine: &Engine| engine.convert("きしゃ", None)[0].surface.clone();
+        let tuned = |scale| crate::RankingTuning {
+            history_scale: scale,
+            context_strength: 1.0,
+        };
+        for (residual, as_the_file_says) in [(format_2, "記者"), (format_3, "汽車")] {
+            engine.set_context_model(Some(residual));
+            engine.set_tuning(tuned(None));
+            assert_eq!(first(&engine), as_the_file_says);
+            engine.set_tuning(tuned(Some(0.0)));
+            assert_eq!(first(&engine), "汽車");
+            engine.set_tuning(tuned(Some(1.0)));
+            assert_eq!(first(&engine), "記者");
+        }
+    }
+
+    #[test]
     fn a_format_2_file_is_read_with_the_whole_history_counting() {
         let base = base(0.0);
         let body: Vec<u8> = (0..1024).flat_map(|_| 0.5f32.to_le_bytes()).collect();

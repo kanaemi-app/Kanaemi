@@ -36,6 +36,13 @@ pub struct Settings {
     pub control_port: Option<u16>,
     /// Whether candidates are ranked with the ranking model, until toggled.
     pub ranking_model: bool,
+    /// How much the base model counts a candidate's own commits in the
+    /// field, from 0 to 1, over what the context model says; `None` leaves
+    /// it to the context model.
+    pub history_scale: Option<f32>,
+    /// What the context model's score is multiplied by, 0 or more; 1 as
+    /// trained.
+    pub context_strength: f32,
     /// The functions not to use, as the functions folder names them, or with
     /// [`BUILTIN_PREFIX`] for a built-in one.
     pub disabled_functions: Vec<String>,
@@ -112,6 +119,10 @@ pub enum ProblemKind {
     NotAPositiveInteger,
     /// A port is a whole number from 1 to 65535.
     NotAPort,
+    /// A share is a number from 0 to 1.
+    NotAShare,
+    /// A factor is a number of 0 or more.
+    NotAFactor,
     /// Keys used while typing are bound to an action written `@name`.
     UnknownAction(String),
     /// An action that means nothing where it is bound.
@@ -154,6 +165,8 @@ impl std::fmt::Display for ProblemKind {
             Self::ModifierKey => write!(f, "a modifier key cannot be sent as another key"),
             Self::NotAPositiveInteger => write!(f, "not a whole number above 0"),
             Self::NotAPort => write!(f, "not a whole number from 1 to 65535"),
+            Self::NotAShare => write!(f, "not a number from 0 to 1"),
+            Self::NotAFactor => write!(f, "not a number of 0 or more"),
             Self::UnknownAction(name) => write!(f, "unknown action {name}"),
             Self::ActionNotHere(name) => write!(f, "{name} does nothing here"),
             Self::ActionNotHeld(name) => write!(f, "{name} cannot be bound to a key held"),
@@ -184,6 +197,8 @@ impl Settings {
                 romaji_tables: None,
                 control_port: None,
                 ranking_model: true,
+                history_scale: None,
+                context_strength: 1.0,
                 disabled_functions: Vec::new(),
                 application_tables: ApplicationTables::default(),
                 registration_tables: RegistrationTables::default(),
@@ -313,12 +328,27 @@ impl Reader<'_> {
     }
 
     fn ranking(&mut self, item: &str, key: &str, value: Value) {
-        if key != "model" {
-            return self.problem(item, ProblemKind::UnknownItem);
-        }
-        match value.as_bool() {
-            Some(model) => self.settings.ranking_model = model,
-            None => self.problem(item, ProblemKind::NotABool),
+        let number = || {
+            value
+                .as_float()
+                .or_else(|| value.as_integer().map(|n| n as f64))
+                .map(|n| n as f32)
+                .filter(|n| n.is_finite())
+        };
+        match key {
+            "model" => match value.as_bool() {
+                Some(model) => self.settings.ranking_model = model,
+                None => self.problem(item, ProblemKind::NotABool),
+            },
+            "history_scale" => match number().filter(|n| (0.0..=1.0).contains(n)) {
+                Some(scale) => self.settings.history_scale = Some(scale),
+                None => self.problem(item, ProblemKind::NotAShare),
+            },
+            "context_strength" => match number().filter(|n| *n >= 0.0) {
+                Some(strength) => self.settings.context_strength = strength,
+                None => self.problem(item, ProblemKind::NotAFactor),
+            },
+            _ => self.problem(item, ProblemKind::UnknownItem),
         }
     }
 

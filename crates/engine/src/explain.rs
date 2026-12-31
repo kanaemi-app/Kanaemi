@@ -30,6 +30,9 @@ pub struct Explanation {
     /// says, and all of it without one. The features in each [`Score`] are
     /// given as they counted.
     pub history_scale: f32,
+    /// What the residual's score was multiplied by, as the settings say; 1
+    /// leaves it as trained. It counts only while a residual is in effect.
+    pub context_strength: f32,
     pub ranked_by_model: bool,
     /// Whether candidates split at the okurigana mark were brought to the
     /// front: not once the field has a commit of the reading.

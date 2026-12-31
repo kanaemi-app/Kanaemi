@@ -3,7 +3,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use kanaemi_core::Converter;
-use kanaemi_engine::{ContextModel, Engine, Slot, TextDictionary};
+use kanaemi_engine::{
+    CandidateFacts, ContextModel, Engine, RankingInput, RankingTuning, Slot, TextDictionary,
+    context_feature_indices,
+};
 
 use crate::common::{Discard, Learn, Notations, dictionary, model};
 
@@ -79,6 +82,81 @@ fn the_residual_in_effect_says_how_much_the_candidate_s_own_commits_count() {
         surfaces(&e, "きしゃ")[0],
         "記者",
         "a residual for another base changes nothing"
+    );
+}
+
+#[test]
+fn the_settings_history_scale_counts_over_the_residual_s_and_without_one() {
+    let mut e = engine(KISHA);
+    let base = model(16, &[("hl\u{1f}1", 5.0), ("s\u{1f}汽車", 1.0)]);
+    e.set_model(Some(base.clone()));
+    e.commit("きしゃ", "記者");
+    let scaled = |scale| RankingTuning {
+        history_scale: scale,
+        context_strength: 1.0,
+    };
+    e.set_tuning(scaled(Some(0.0)));
+    assert_eq!(
+        surfaces(&e, "きしゃ")[0],
+        "汽車",
+        "without a residual, the settings alone scale the commit"
+    );
+    e.set_tuning(scaled(None));
+    assert_eq!(surfaces(&e, "きしゃ")[0], "記者");
+    e.set_context_model(Some(Arc::new(
+        ContextModel::from_weights(&base, 10, vec![0.0; 1024], 0.0).unwrap(),
+    )));
+    assert_eq!(surfaces(&e, "きしゃ")[0], "汽車", "the residual's scale");
+    e.set_tuning(scaled(Some(1.0)));
+    assert_eq!(
+        surfaces(&e, "きしゃ")[0],
+        "記者",
+        "the settings count over the residual"
+    );
+}
+
+#[test]
+fn the_context_strength_multiplies_the_residual_s_score() {
+    let mut e = engine(KISHA);
+    let base = model(16, &[("s\u{1f}汽車", 1.0)]);
+    e.set_model(Some(base.clone()));
+    e.type_text("鉄道の");
+    let input = RankingInput {
+        reading: "きしゃ",
+        history: &[],
+        context: "鉄道の",
+    };
+    let candidate = CandidateFacts {
+        surface: "記者".into(),
+        dictionary: 0,
+        cost: 0,
+        built: false,
+        template: None,
+    };
+    let indices = context_feature_indices(&input, &candidate, 10);
+    let mut weights = vec![0.0; 1024];
+    for &i in &indices {
+        weights[i] += 0.6 / indices.len() as f32;
+    }
+    e.set_context_model(Some(Arc::new(
+        ContextModel::from_weights(&base, 10, weights, 1.0).unwrap(),
+    )));
+    let strength = |strength| RankingTuning {
+        history_scale: None,
+        context_strength: strength,
+    };
+    assert_eq!(
+        surfaces(&e, "きしゃ")[0],
+        "汽車",
+        "0.6 for 記者 against 1 for 汽車"
+    );
+    e.set_tuning(strength(2.0));
+    assert_eq!(surfaces(&e, "きしゃ")[0], "記者", "1.2 against 1");
+    e.set_tuning(strength(0.0));
+    assert_eq!(
+        surfaces(&e, "きしゃ")[0],
+        "汽車",
+        "the residual is silenced"
     );
 }
 

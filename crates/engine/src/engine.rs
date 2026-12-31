@@ -113,6 +113,28 @@ fn keep_tail(text: &mut String) {
 /// cannot tell.
 pub type TextBeforeCaret = Rc<dyn Fn() -> Option<String>>;
 
+/// What the user puts over the models' own weighing of the field's commits
+/// and of the context, from the settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RankingTuning {
+    /// How much the base model's features of a candidate's own commits in
+    /// the field count, from 0 to 1, over what the residual in effect says;
+    /// `None` leaves it to the residual, and to 1 without one.
+    pub history_scale: Option<f32>,
+    /// What the residual's score is multiplied by, 0 or more; 1 leaves it as
+    /// trained.
+    pub context_strength: f32,
+}
+
+impl Default for RankingTuning {
+    fn default() -> Self {
+        Self {
+            history_scale: None,
+            context_strength: 1.0,
+        }
+    }
+}
+
 pub struct Engine {
     slots: Vec<Slot>,
     user: UserCustom,
@@ -121,6 +143,7 @@ pub struct Engine {
     field: FieldSession,
     model: Option<Arc<RankingModel>>,
     context_model: Option<Arc<ContextModel>>,
+    tuning: RankingTuning,
     /// Whether `model` ranks: off, the rules rank as without one. A cell,
     /// as the core toggles it through the converter it holds.
     model_enabled: Cell<bool>,
@@ -196,6 +219,7 @@ impl Engine {
             field: FieldSession::default(),
             model: None,
             context_model: None,
+            tuning: RankingTuning::default(),
             model_enabled: Cell::new(true),
             selections: Selections::default(),
             selections_changed: false,
@@ -245,6 +269,12 @@ impl Engine {
         self.context_model = model;
     }
 
+    /// Weighs the field's commits and the residual as the user's settings
+    /// say from now on.
+    pub fn set_tuning(&mut self, tuning: RankingTuning) {
+        self.tuning = tuning;
+    }
+
     /// Ranks with `model` from now on; without one, by the rules alone. The
     /// engines of one process may share it.
     pub fn set_model(&mut self, model: Option<Arc<RankingModel>>) {
@@ -270,9 +300,12 @@ impl Engine {
     }
 
     /// How much the base model's features of a candidate's own commits in
-    /// this field count now: as the residual in effect says, or all of it.
+    /// this field count now: as the settings say, else as the residual in
+    /// effect says, else all of it.
     fn history_scale(&self) -> f32 {
-        self.residual().map_or(1.0, ContextModel::history_scale)
+        self.tuning
+            .history_scale
+            .unwrap_or_else(|| self.residual().map_or(1.0, ContextModel::history_scale))
     }
 
     /// Fills placeholders with `functions` from now on, before the built-in
@@ -360,6 +393,7 @@ impl Engine {
             context_source,
             history_len: self.field.history.len(),
             history_scale: self.history_scale(),
+            context_strength: self.tuning.context_strength,
             ranked_by_model: self.ranking_model().is_some(),
             okuri_first_applied: trace.okuri_first_applied,
             favor_applied: trace.favor_applied,
@@ -422,10 +456,11 @@ impl Engine {
     /// Carries what the field taught, the lines not yet written, and the
     /// last conversion and commit over from the engine this one replaces, so
     /// a candidate shown or committed before is still recorded, and its
-    /// commit undone, by the item it was filled from, and whether the model
-    /// ranks. The model and the functions stay this engine's own.
+    /// commit undone, by the item it was filled from, and whether and how
+    /// the model ranks. The model and the functions stay this engine's own.
     pub fn take_over(&mut self, previous: Engine) {
         self.model_enabled = previous.model_enabled;
+        self.tuning = previous.tuning;
         self.field = previous.field;
         self.user.absorb(previous.user);
         self.selections = previous.selections;
@@ -709,9 +744,9 @@ impl Engine {
             let mut scored: Vec<(f32, Found)> = all
                 .into_iter()
                 .map(|f| {
-                    let residual = context_model
-                        .as_ref()
-                        .map_or(0.0, |(m, parts)| m.score_prepared(parts, &f.facts));
+                    let residual = context_model.as_ref().map_or(0.0, |(m, parts)| {
+                        m.score_prepared(parts, &f.facts) * self.tuning.context_strength
+                    });
                     let total = model.score_candidate(&input, &f.facts, history_scale) + residual;
                     if let Some(t) = trace.as_deref_mut() {
                         let mut features = model.features(&input, &f.facts, history_scale);
