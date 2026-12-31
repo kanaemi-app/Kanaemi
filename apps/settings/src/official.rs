@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use kanaemi_config::{BUILTIN_PREFIX, CONTEXT_MODEL_FILE, DICTIONARY_DIR, MODEL_FILE, binary_name};
 use kanaemi_engine::{
-    CONTEXT_MODEL_FORMAT_VERSION, MODEL_FORMAT_VERSION, move_into_place, replace_file, text_digest,
+    CONTEXT_MODEL_FORMAT_VERSIONS, MODEL_FORMAT_VERSION, move_into_place, replace_file, text_digest,
 };
 use serde::Deserialize;
 
@@ -136,7 +136,7 @@ impl Entry {
             .chain(
                 self.context_model
                     .iter()
-                    .filter(|m| m.format != CONTEXT_MODEL_FORMAT_VERSION),
+                    .filter(|m| !CONTEXT_MODEL_FORMAT_VERSIONS.contains(&m.format)),
             )
             .next()
             .map(|model| {
@@ -502,12 +502,13 @@ mod tests {
         let model_path = dir.join("base.model");
         fs::write(&model_path, &model).unwrap();
         let base_model = kanaemi_engine::RankingModel::open(&model_path).unwrap();
-        let context = kanaemi_engine::ContextModel::from_weights(&base_model, 10, vec![0.5; 1024])
-            .unwrap()
-            .to_bytes();
+        let context =
+            kanaemi_engine::ContextModel::from_weights(&base_model, 10, vec![0.5; 1024], 1.0)
+                .unwrap()
+                .to_bytes();
         let mut base = entry("base", BASE, Some(&model));
         base.context_model = Some(Model {
-            format: CONTEXT_MODEL_FORMAT_VERSION,
+            format: 3,
             sha256: hex(&text_digest(&context)),
         });
         let packed = |bytes: &[u8]| {
@@ -529,8 +530,25 @@ mod tests {
         assert_eq!(base.status(&dir), Status::Current);
         fs::remove_file(dir.join(kanaemi_config::CONTEXT_MODEL_FILE)).unwrap();
         assert_eq!(base.status(&dir), Status::Outdated);
-        base.context_model.as_mut().unwrap().format = CONTEXT_MODEL_FORMAT_VERSION + 1;
-        assert!(base.refusal().is_some());
+    }
+
+    #[test]
+    fn a_context_model_of_format_2_or_3_is_accepted_and_a_newer_one_asks_for_a_newer_app() {
+        let model = model_bytes();
+        let mut base = entry("base", BASE, Some(&model));
+        base.context_model = Some(Model {
+            format: 2,
+            sha256: "ab".into(),
+        });
+        assert_eq!(base.refusal(), None);
+        base.context_model.as_mut().unwrap().format = 3;
+        assert_eq!(base.refusal(), None);
+        base.context_model.as_mut().unwrap().format = 4;
+        let refusal = base.refusal().unwrap();
+        assert!(
+            refusal.contains('4') && refusal.contains("新しく"),
+            "{refusal}"
+        );
     }
 
     #[test]

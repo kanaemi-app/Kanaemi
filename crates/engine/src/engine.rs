@@ -262,6 +262,19 @@ impl Engine {
         self.model.as_deref().filter(|_| self.model_enabled.get())
     }
 
+    /// The residual in effect: the one set, while the model to rank with now
+    /// is the base it was trained against.
+    fn residual(&self) -> Option<&ContextModel> {
+        let model = self.ranking_model()?;
+        self.context_model.as_deref().filter(|m| m.is_for(model))
+    }
+
+    /// How much the base model's features of a candidate's own commits in
+    /// this field count now: as the residual in effect says, or all of it.
+    fn history_scale(&self) -> f32 {
+        self.residual().map_or(1.0, ContextModel::history_scale)
+    }
+
     /// Fills placeholders with `functions` from now on, before the built-in
     /// ones. The engines of one process may share them.
     pub fn set_functions(&mut self, functions: Option<Rc<dyn Functions>>) {
@@ -346,6 +359,7 @@ impl Engine {
             context: context.to_owned(),
             context_source,
             history_len: self.field.history.len(),
+            history_scale: self.history_scale(),
             ranked_by_model: self.ranking_model().is_some(),
             okuri_first_applied: trace.okuri_first_applied,
             favor_applied: trace.favor_applied,
@@ -690,20 +704,17 @@ impl Engine {
         let tie = |a: &Found, b: &Found| key(a).cmp(&key(b));
         if let Some(model) = self.ranking_model() {
             let input = self.input(reading);
-            let context_model = self
-                .context_model
-                .as_ref()
-                .filter(|m| m.is_for(model))
-                .map(|m| (m, m.prepare(&input)));
+            let context_model = self.residual().map(|m| (m, m.prepare(&input)));
+            let history_scale = self.history_scale();
             let mut scored: Vec<(f32, Found)> = all
                 .into_iter()
                 .map(|f| {
                     let residual = context_model
                         .as_ref()
                         .map_or(0.0, |(m, parts)| m.score_prepared(parts, &f.facts));
-                    let total = model.score_candidate(&input, &f.facts) + residual;
+                    let total = model.score_candidate(&input, &f.facts, history_scale) + residual;
                     if let Some(t) = trace.as_deref_mut() {
-                        let mut features = model.features(&input, &f.facts);
+                        let mut features = model.features(&input, &f.facts, history_scale);
                         if context_model.is_some() {
                             features.push(("context".into(), residual));
                         }

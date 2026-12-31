@@ -115,7 +115,7 @@ fn context(c: &mut Criterion) {
         .map(|i| ((i % 7) as f32 - 3.0) * 0.01)
         .collect();
     let residual =
-        Arc::new(ContextModel::from_weights(&model, CONTEXT_MODEL_BITS, weights).unwrap());
+        Arc::new(ContextModel::from_weights(&model, CONTEXT_MODEL_BITS, weights, 0.5).unwrap());
     let field = |residual: Option<Arc<ContextModel>>| {
         let mut engine = engine(Box::new(TextDictionary::parse(&text).0), &model);
         engine.set_context_model(residual);

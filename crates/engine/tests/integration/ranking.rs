@@ -1,8 +1,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kanaemi_core::Converter;
-use kanaemi_engine::{Engine, Slot, TextDictionary};
+use kanaemi_engine::{ContextModel, Engine, Slot, TextDictionary};
 
 use crate::common::{Discard, Learn, Notations, dictionary, model};
 
@@ -51,6 +52,34 @@ fn with_a_model_the_history_counts_only_through_its_weights() {
     assert_eq!(surfaces(&e, "きしゃ"), ["記者", "汽車", "貴社"]);
     e.set_model(Some(model(16, &[("hl\u{1f}1", 5.0)])));
     assert_eq!(surfaces(&e, "きしゃ")[0], "貴社");
+}
+
+#[test]
+fn the_residual_in_effect_says_how_much_the_candidate_s_own_commits_count() {
+    let mut e = engine(KISHA);
+    let base = model(16, &[("hl\u{1f}1", 5.0), ("s\u{1f}汽車", 1.0)]);
+    e.set_model(Some(base.clone()));
+    e.commit("きしゃ", "記者");
+    assert_eq!(surfaces(&e, "きしゃ")[0], "記者");
+    let silent = |base: &Arc<_>, scale| {
+        Some(Arc::new(
+            ContextModel::from_weights(base, 10, vec![0.0; 1024], scale).unwrap(),
+        ))
+    };
+    e.set_context_model(silent(&base, 1.0));
+    assert_eq!(surfaces(&e, "きしゃ")[0], "記者");
+    e.set_context_model(silent(&base, 0.0));
+    assert_eq!(
+        surfaces(&e, "きしゃ")[0],
+        "汽車",
+        "the commit of 記者 no longer counts"
+    );
+    e.set_context_model(silent(&model(16, &[]), 0.0));
+    assert_eq!(
+        surfaces(&e, "きしゃ")[0],
+        "記者",
+        "a residual for another base changes nothing"
+    );
 }
 
 #[test]

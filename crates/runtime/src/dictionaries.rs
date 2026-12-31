@@ -408,7 +408,7 @@ mod tests {
         for i in kanaemi_engine::context_feature_indices(&input, &candidate, 10) {
             weights[i] = 10.0;
         }
-        let context = ContextModel::from_weights(&base, 10, weights).unwrap();
+        let context = ContextModel::from_weights(&base, 10, weights, 1.0).unwrap();
         let before = stamp(&dir, None, &dir.join(USER_CUSTOM_FILE));
         fs::write(dir.join(CONTEXT_MODEL_FILE), context.to_bytes()).unwrap();
         assert_ne!(stamp(&dir, None, &dir.join(USER_CUSTOM_FILE)), before);

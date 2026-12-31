@@ -25,6 +25,11 @@ pub struct Explanation {
     pub context_source: ContextSource,
     /// How many commits of the field were ranked against.
     pub history_len: usize,
+    /// How much the base model's features of a candidate's own commits in
+    /// the field counted, from 0 to 1: as the context residual in effect
+    /// says, and all of it without one. The features in each [`Score`] are
+    /// given as they counted.
+    pub history_scale: f32,
     pub ranked_by_model: bool,
     /// Whether candidates split at the okurigana mark were brought to the
     /// front: not once the field has a commit of the reading.

@@ -104,7 +104,7 @@ pub fn feature_indices(input: &RankingInput, candidate: &CandidateFacts, bits: u
     assert!(BITS.contains(&bits), "the hash bits are out of range");
     let mut out = Vec::new();
     let mut bytes = Vec::new();
-    each_feature(input, candidate, |parts| {
+    each_feature(input, candidate, |parts, _| {
         join(parts, &mut bytes);
         out.push(index_of(&bytes, bits));
     });
@@ -132,20 +132,40 @@ fn join(parts: &[Part], out: &mut Vec<u8>) {
     }
 }
 
-/// The one definition of the features: each goes to `emit` as its parts. A
-/// candidate is known by its [recorded](CandidateFacts::recorded) pair, the
-/// form the history holds, so a filled candidate's features are its item's.
-fn each_feature(input: &RankingInput, candidate: &CandidateFacts, mut emit: impl FnMut(&[Part])) {
+/// What a feature tells of a candidate, by which a context residual weighs
+/// the base model's features differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// The candidate, its cost, the last commit, the context.
+    Plain,
+    /// Whether, how often and how recently the candidate itself was
+    /// committed in this field.
+    OwnCommits,
+}
+
+/// The one definition of the features: each goes to `emit` as its parts and
+/// kind. A candidate is known by its [recorded](CandidateFacts::recorded)
+/// pair, the form the history holds, so a filled candidate's features are
+/// its item's.
+fn each_feature(
+    input: &RankingInput,
+    candidate: &CandidateFacts,
+    mut emit: impl FnMut(&[Part], Kind),
+) {
+    use Kind::{OwnCommits, Plain};
     use Part::{Char, Number, Text};
     let (reading, s) = candidate.recorded(input.reading);
     let step = (candidate.cost / COST_STEP) as usize;
     let wide_step = (candidate.cost / WIDE_COST_STEP) as usize;
-    emit(&[Text("s"), Text(s)]);
-    emit(&[Text("rs"), Text(reading), Text(s)]);
-    emit(&[Text("c"), Number(step)]);
-    emit(&[Text("cw"), Number(wide_step)]);
-    emit(&[Text("dc"), Number(candidate.dictionary), Number(wide_step)]);
-    emit(&[Text("x"), Text(flag(candidate.built))]);
+    emit(&[Text("s"), Text(s)], Plain);
+    emit(&[Text("rs"), Text(reading), Text(s)], Plain);
+    emit(&[Text("c"), Number(step)], Plain);
+    emit(&[Text("cw"), Number(wide_step)], Plain);
+    emit(
+        &[Text("dc"), Number(candidate.dictionary), Number(wide_step)],
+        Plain,
+    );
+    emit(&[Text("x"), Text(flag(candidate.built))], Plain);
 
     let history = input.history;
     let last = history
@@ -162,17 +182,20 @@ fn each_feature(input: &RankingInput, candidate: &CandidateFacts, mut emit: impl
             .count()
     };
     let distance = history.iter().rev().position(|(_, previous)| previous == s);
-    emit(&[Text("hl"), Text(flag(last))]);
-    emit(&[Text("hr"), Text(flag(distance.is_some()))]);
-    emit(&[Text("hn"), Number(band(count_within(100)))]);
-    emit(&[Text("hm"), Number(band(count_within(HISTORY_LEN)))]);
+    emit(&[Text("hl"), Text(flag(last))], OwnCommits);
+    emit(&[Text("hr"), Text(flag(distance.is_some()))], OwnCommits);
+    emit(&[Text("hn"), Number(band(count_within(100)))], OwnCommits);
+    emit(
+        &[Text("hm"), Number(band(count_within(HISTORY_LEN)))],
+        OwnCommits,
+    );
     match distance {
-        Some(d) => emit(&[Text("hd"), Number(band(d))]),
-        None => emit(&[Text("hd"), Text("-")]),
+        Some(d) => emit(&[Text("hd"), Number(band(d))], OwnCommits),
+        None => emit(&[Text("hd"), Text("-")], OwnCommits),
     }
-    emit(&[Text("hc"), Number(band(history.len())), Text(s)]);
+    emit(&[Text("hc"), Number(band(history.len())), Text(s)], Plain);
     if let Some((_, previous)) = history.last() {
-        emit(&[Text("p"), Text(previous), Text(s)]);
+        emit(&[Text("p"), Text(previous), Text(s)], Plain);
     }
 
     let context = input.context;
@@ -186,15 +209,25 @@ fn each_feature(input: &RankingInput, candidate: &CandidateFacts, mut emit: impl
     };
     for (name, n) in [("a", 1), ("b", 2), ("t", 3)] {
         if length >= n {
-            emit(&[Text(name), Text(tail(n)), Text(s)]);
+            emit(&[Text(name), Text(tail(n)), Text(s)], Plain);
         }
     }
     let mut seen: Vec<char> = Vec::new();
     for c in tail(length.min(8)).chars() {
         if !seen.contains(&c) {
             seen.push(c);
-            emit(&[Text("g"), Char(c), Text(s)]);
+            emit(&[Text("g"), Char(c), Text(s)], Plain);
         }
+    }
+}
+
+/// A feature's weight as it counts under `history_scale`: a feature of the
+/// candidate's own commits counts that fraction of its weight, any other all
+/// of it. A scale of 1 leaves every weight the number it is.
+fn scaled(weight: f32, kind: Kind, history_scale: f32) -> f32 {
+    match kind {
+        Kind::Plain => weight,
+        Kind::OwnCommits => weight * history_scale,
     }
 }
 
@@ -361,27 +394,42 @@ impl RankingModel {
         }
     }
 
-    /// The candidate's score: the sum of the weights of its features.
-    pub(crate) fn score_candidate(&self, input: &RankingInput, candidate: &CandidateFacts) -> f32 {
-        feature_indices(input, candidate, self.bits)
-            .into_iter()
-            .map(|i| self.weight(i))
-            .sum()
+    /// The candidate's score: the sum of the weights of its features, those
+    /// of its own commits in the field counting `history_scale` of theirs.
+    pub(crate) fn score_candidate(
+        &self,
+        input: &RankingInput,
+        candidate: &CandidateFacts,
+        history_scale: f32,
+    ) -> f32 {
+        let mut total = 0.0;
+        let mut bytes = Vec::new();
+        each_feature(input, candidate, |parts, kind| {
+            join(parts, &mut bytes);
+            let weight = self.weight(index_of(&bytes, self.bits));
+            total += scaled(weight, kind, history_scale);
+        });
+        total
     }
 
     /// Each of the candidate's features, its parts joined by U+001F, with
-    /// its weight, in the order its score sums them.
+    /// what it counts under `history_scale`, in the order its score sums
+    /// them.
     pub(crate) fn features(
         &self,
         input: &RankingInput,
         candidate: &CandidateFacts,
+        history_scale: f32,
     ) -> Vec<(String, f32)> {
         let mut out = Vec::new();
         let mut bytes = Vec::new();
-        each_feature(input, candidate, |parts| {
+        each_feature(input, candidate, |parts, kind| {
             join(parts, &mut bytes);
             let weight = self.weight(index_of(&bytes, self.bits));
-            out.push((String::from_utf8_lossy(&bytes).into_owned(), weight));
+            out.push((
+                String::from_utf8_lossy(&bytes).into_owned(),
+                scaled(weight, kind, history_scale),
+            ));
         });
         out
     }
@@ -399,9 +447,26 @@ mod tests {
     fn features(input: &RankingInput, candidate: &CandidateFacts) -> Vec<String> {
         let mut out = Vec::new();
         let mut bytes = Vec::new();
-        each_feature(input, candidate, |parts| {
+        each_feature(input, candidate, |parts, _| {
             join(parts, &mut bytes);
             out.push(String::from_utf8(bytes.clone()).expect("parts are UTF-8"));
+        });
+        out
+    }
+
+    /// The names of the features of each kind, as the features tell them.
+    fn names_of_kind(input: &RankingInput, candidate: &CandidateFacts, kind: Kind) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut bytes = Vec::new();
+        each_feature(input, candidate, |parts, k| {
+            if k == kind {
+                join(parts, &mut bytes);
+                out.push(
+                    String::from_utf8(bytes.clone())
+                        .unwrap()
+                        .replace('\u{1f}', "|"),
+                );
+            }
         });
         out
     }
@@ -545,6 +610,74 @@ mod tests {
         ] {
             assert!(got.contains(&expected.to_owned()), "{expected} in {got:?}");
         }
+    }
+
+    #[test]
+    fn the_features_of_a_candidate_s_own_commits_are_whether_how_often_and_how_recently() {
+        let history = history(&[("きしゃ", "記者"), ("かんじ", "漢字")]);
+        let input = RankingInput {
+            reading: "きしゃ",
+            history: &history,
+            context: "今日の漢字は",
+        };
+        let candidate = facts("記者", 0, 0, false);
+        assert_eq!(
+            names_of_kind(&input, &candidate, Kind::OwnCommits),
+            ["hl|1", "hr|1", "hn|1", "hm|1", "hd|1"]
+        );
+        let plain = names_of_kind(&input, &candidate, Kind::Plain);
+        for expected in ["s|記者", "hc|1|記者", "p|漢字|記者", "a|は|記者"] {
+            assert!(
+                plain.contains(&expected.to_owned()),
+                "{expected} in {plain:?}"
+            );
+        }
+        assert!(
+            plain.iter().all(|f| !f.starts_with("hl|")),
+            "the length of the history and the last commit are not the candidate's own commits"
+        );
+    }
+
+    #[test]
+    fn the_history_scale_counts_only_the_features_of_the_candidate_s_own_commits() {
+        let history = history(&[("きしゃ", "記者")]);
+        let input = RankingInput {
+            reading: "きしゃ",
+            history: &history,
+            context: "",
+        };
+        let candidate = facts("記者", 0, 0, false);
+        let mut weights = vec![0.0f32; 1 << 16];
+        for (feature, weight) in [
+            ("s\u{1f}記者", 32.0),
+            ("hc\u{1f}1\u{1f}記者", 16.0),
+            ("p\u{1f}記者\u{1f}記者", 8.0),
+            ("hl\u{1f}1", 4.0),
+            ("hr\u{1f}1", 2.0),
+            ("hn\u{1f}1", 1.0),
+            ("hm\u{1f}1", 0.5),
+            ("hd\u{1f}0", 0.25),
+        ] {
+            weights[feature_index(feature, 16)] = weight;
+        }
+        let model = RankingModel::new(16, Weights::F32(weights)).unwrap();
+        let own = 4.0 + 2.0 + 1.0 + 0.5 + 0.25;
+        assert_eq!(model.score_candidate(&input, &candidate, 1.0), 56.0 + own);
+        assert_eq!(model.score_candidate(&input, &candidate, 0.0), 56.0);
+        assert_eq!(
+            model.score_candidate(&input, &candidate, 0.5),
+            56.0 + own / 2.0
+        );
+        let features = model.features(&input, &candidate, 0.5);
+        assert!(
+            features.contains(&("hl\u{1f}1".into(), 2.0)),
+            "{features:?}"
+        );
+        assert!(features.contains(&("hc\u{1f}1\u{1f}記者".into(), 16.0)));
+        assert_eq!(
+            features.iter().map(|(_, w)| w).sum::<f32>(),
+            model.score_candidate(&input, &candidate, 0.5)
+        );
     }
 
     #[test]
@@ -708,7 +841,7 @@ mod tests {
             context: "今日の漢字は",
         };
         for candidate in [facts("記者", 0, 0, false), facts("汽車", 3, u32::MAX, true)] {
-            model.score_candidate(&input, &candidate);
+            model.score_candidate(&input, &candidate, 1.0);
         }
     }
 
