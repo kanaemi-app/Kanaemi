@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,10 +11,10 @@ use crate::numeric::{Numbers, takes_kana};
 use crate::placeholder::{Functions, OPEN, fill, fill_all};
 use crate::registration::placeholder_registration;
 use crate::{
-    CONTEXT_CHARS, CandidateFacts, ConjugationTable, ContextModel, Dictionary, DropReason,
-    Explained, Explanation, HISTORY_LEN, ItemLine, LineSink, LookupKey, MAX_SUFFIX_KANA, OkuriHead,
-    OriginItem, RankingInput, RankingModel, RuleGroup, Score, Selections, TextDictionary,
-    UserCustom, WriteError, nfc, okuri_row,
+    CONTEXT_CHARS, CandidateFacts, ConjugationTable, ContextModel, ContextSource, Dictionary,
+    DropReason, Explained, Explanation, HISTORY_LEN, ItemLine, LineSink, LookupKey,
+    MAX_SUFFIX_KANA, OkuriHead, OriginItem, RankingInput, RankingModel, RuleGroup, Score,
+    Selections, TextDictionary, UserCustom, WriteError, nfc, okuri_row,
 };
 
 /// On a frequency scale (100 per factor of e) this ranks a built form after
@@ -88,10 +88,7 @@ impl FieldSession {
 
     fn type_text(&mut self, text: &str) {
         self.context.push_str(text);
-        let excess = self.context.chars().count().saturating_sub(CONTEXT_CHARS);
-        if let Some((at, _)) = self.context.char_indices().nth(excess) {
-            self.context.drain(..at);
-        }
+        keep_tail(&mut self.context);
     }
 
     /// The surface last committed for `reading`.
@@ -102,15 +99,19 @@ impl FieldSession {
             .find(|(r, _)| r == reading)
             .map(|(_, s)| s.as_str())
     }
+}
 
-    fn input<'a>(&'a self, reading: &'a str) -> RankingInput<'a> {
-        RankingInput {
-            reading,
-            history: &self.history,
-            context: &self.context,
-        }
+/// Keeps the last [`CONTEXT_CHARS`] characters of `text`.
+fn keep_tail(text: &mut String) {
+    let excess = text.chars().count().saturating_sub(CONTEXT_CHARS);
+    if let Some((at, _)) = text.char_indices().nth(excess) {
+        text.drain(..at);
     }
 }
+
+/// Reads the text the application holds before the caret: `None` when it
+/// cannot tell.
+pub type TextBeforeCaret = Rc<dyn Fn() -> Option<String>>;
 
 pub struct Engine {
     slots: Vec<Slot>,
@@ -137,6 +138,11 @@ pub struct Engine {
     /// The last commit as the core reported it, and the pair it was recorded
     /// as, so undoing it withdraws that pair whatever was converted since.
     committed: Option<((String, String), (String, String))>,
+    before_caret: Option<TextBeforeCaret>,
+    /// What `before_caret` gave, read when a conversion first ranks by it
+    /// and kept until the host offers the text again: a conversion asks
+    /// for candidates more than once, and reading asks the application.
+    read_before_caret: OnceCell<Option<String>>,
 }
 
 /// A candidate as it is gathered: what ranking knows of it.
@@ -197,6 +203,40 @@ impl Engine {
             without_functions: Cell::new(false),
             last: RefCell::new(None),
             committed: None,
+            before_caret: None,
+            read_before_caret: OnceCell::new(),
+        }
+    }
+
+    /// Ranks against the text the application holds before the caret, as
+    /// `read` gives it, from now on; against what the IME committed to the
+    /// field when it gives none. It is read once at most, when a conversion
+    /// first ranks by it, until the text is offered again: the host offers
+    /// it with each event, so a conversion sees the text as it was when the
+    /// key came.
+    pub fn set_text_before_caret(&mut self, read: Option<TextBeforeCaret>) {
+        self.before_caret = read;
+        self.read_before_caret = OnceCell::new();
+    }
+
+    /// The text ranked against, and where it comes from.
+    fn context(&self) -> (&str, ContextSource) {
+        let read = self.read_before_caret.get_or_init(|| {
+            let mut text = nfc(&self.before_caret.as_ref()?()?);
+            keep_tail(&mut text);
+            Some(text)
+        });
+        match read {
+            Some(text) => (text, ContextSource::Application),
+            None => (&self.field.context, ContextSource::Committed),
+        }
+    }
+
+    fn input<'a>(&'a self, reading: &'a str) -> RankingInput<'a> {
+        RankingInput {
+            reading,
+            history: &self.field.history,
+            context: self.context().0,
         }
     }
 
@@ -301,10 +341,11 @@ impl Engine {
                 }
             })
             .collect();
-        let input = self.field.input(&reading);
+        let (context, context_source) = self.context();
         Explanation {
-            context: input.context.to_owned(),
-            history_len: input.history.len(),
+            context: context.to_owned(),
+            context_source,
+            history_len: self.field.history.len(),
             ranked_by_model: self.ranking_model().is_some(),
             okuri_first_applied: trace.okuri_first_applied,
             favor_applied: trace.favor_applied,
@@ -648,7 +689,7 @@ impl Engine {
         }
         let tie = |a: &Found, b: &Found| key(a).cmp(&key(b));
         if let Some(model) = self.ranking_model() {
-            let input = self.field.input(reading);
+            let input = self.input(reading);
             let context_model = self.context_model.as_ref().filter(|m| m.is_for(model));
             let context_features = context_model.map(|m| m.prepare(input.context));
             let mut scored: Vec<(f32, Found)> = all

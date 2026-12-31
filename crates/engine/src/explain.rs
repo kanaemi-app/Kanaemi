@@ -20,8 +20,9 @@ pub struct Explanation {
     pub dropped: Vec<Dropped>,
     /// Each key looked up, dictionary by dictionary, in the order looked up.
     pub lookups: Vec<Lookup>,
-    /// The end of the text committed to the field, as ranked against.
+    /// The end of the text before the caret, as ranked against.
     pub context: String,
+    pub context_source: ContextSource,
     /// How many commits of the field were ranked against.
     pub history_len: usize,
     pub ranked_by_model: bool,
@@ -31,6 +32,15 @@ pub struct Explanation {
     /// Whether favorites were brought to the front: not once the field has
     /// a commit of the reading, or of the item a candidate filled.
     pub favor_applied: bool,
+}
+
+/// Where the text ranked against came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextSource {
+    /// What the application holds before the caret.
+    Application,
+    /// What the IME committed to the field, as the application told none.
+    Committed,
 }
 
 /// One candidate and how it came to its place.

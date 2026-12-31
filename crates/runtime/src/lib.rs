@@ -27,3 +27,6 @@ pub use masked::*;
 pub use profile::*;
 // A sandboxed profile takes one, so a platform needs no other crate to make it.
 pub use kanaemi_engine::LineSink;
+// How far back a conversion looks, so a platform reads no more of the text
+// before the caret than that.
+pub use kanaemi_engine::CONTEXT_CHARS;

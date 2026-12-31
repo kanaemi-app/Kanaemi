@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use kanaemi_core::Converter;
 use kanaemi_engine::{Engine, Slot, TextDictionary};
 
@@ -102,6 +105,74 @@ fn erased_text_is_no_longer_the_context() {
     assert_eq!(surfaces(&e, "きしゃ")[0], "記者");
     e.type_text("の");
     assert_eq!(surfaces(&e, "きしゃ")[0], "汽車");
+}
+
+/// Tells the engine the application holds `text` before the caret.
+fn before_caret(e: &mut Engine, text: Option<&str>) {
+    let text = text.map(str::to_owned);
+    e.set_text_before_caret(Some(Rc::new(move || text.clone())));
+}
+
+#[test]
+fn the_text_the_application_holds_before_the_caret_is_the_context() {
+    let mut e = engine(KISHA);
+    e.set_model(Some(model(16, &[("a\u{1f}の\u{1f}汽車", 5.0)])));
+    before_caret(&mut e, Some("鉄道の"));
+    assert_eq!(surfaces(&e, "きしゃ")[0], "汽車");
+}
+
+#[test]
+fn the_committed_text_is_the_context_when_the_application_tells_none() {
+    let mut e = engine(KISHA);
+    e.set_model(Some(model(16, &[("a\u{1f}の\u{1f}汽車", 5.0)])));
+    e.type_text("鉄道の");
+    before_caret(&mut e, None);
+    assert_eq!(surfaces(&e, "きしゃ")[0], "汽車");
+}
+
+#[test]
+fn the_application_s_text_counts_over_the_committed_text_even_when_empty() {
+    let mut e = engine(KISHA);
+    e.set_model(Some(model(16, &[("a\u{1f}の\u{1f}汽車", 5.0)])));
+    e.type_text("鉄道の");
+    before_caret(&mut e, Some(""));
+    assert_eq!(surfaces(&e, "きしゃ")[0], "記者");
+}
+
+#[test]
+fn the_text_before_the_caret_is_read_once_until_it_is_offered_again() {
+    let mut e = engine(KISHA);
+    e.set_model(Some(model(16, &[])));
+    let reads = Rc::new(Cell::new(0));
+    let reader: Rc<dyn Fn() -> Option<String>> = Rc::new({
+        let reads = reads.clone();
+        move || {
+            reads.set(reads.get() + 1);
+            Some("鉄道の".to_owned())
+        }
+    });
+    e.set_text_before_caret(Some(reader.clone()));
+    surfaces(&e, "きしゃ");
+    surfaces(&e, "きしゃ");
+    assert_eq!(reads.get(), 1);
+    e.set_text_before_caret(Some(reader));
+    surfaces(&e, "きしゃ");
+    assert_eq!(reads.get(), 2);
+}
+
+#[test]
+fn the_text_before_the_caret_is_not_read_while_nothing_ranks_by_it() {
+    let mut e = engine(KISHA);
+    let reads = Rc::new(Cell::new(0));
+    e.set_text_before_caret(Some(Rc::new({
+        let reads = reads.clone();
+        move || {
+            reads.set(reads.get() + 1);
+            None
+        }
+    })));
+    surfaces(&e, "きしゃ");
+    assert_eq!(reads.get(), 0, "without a model, no context is looked at");
 }
 
 #[test]

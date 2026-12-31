@@ -1,7 +1,10 @@
+use std::rc::Rc;
+
 use kanaemi_core::Converter;
 use kanaemi_engine::{
-    DropReason, Dropped, Engine, Explanation, Lookup, LookupKey, OkuriHead, Origin, OriginItem,
-    RuleGroup, Score, Selections, Slot, TextDictionary, mark_placeholders, show_placeholders,
+    CONTEXT_CHARS, ContextSource, DropReason, Dropped, Engine, Explanation, Lookup, LookupKey,
+    OkuriHead, Origin, OriginItem, RuleGroup, Score, Selections, Slot, TextDictionary,
+    mark_placeholders, show_placeholders,
 };
 use proptest::prelude::*;
 
@@ -451,7 +454,24 @@ fn the_context_and_the_history_ranked_against_are_given() {
     e.commit("かく", "角");
     let explanation = e.explain("かく", None);
     assert_eq!(explanation.context, "きょうは");
+    assert_eq!(explanation.context_source, ContextSource::Committed);
     assert_eq!(explanation.history_len, 1);
+}
+
+#[test]
+fn the_context_is_the_end_of_what_the_application_holds_before_the_caret_in_nfc() {
+    let mut e = engine(vec![Slot::UserCustom, text("かく\t角")], "");
+    e.type_text("きょうは");
+    let held = format!("{}か\u{3099}く", "あ".repeat(CONTEXT_CHARS));
+    e.set_text_before_caret(Some(Rc::new(move || Some(held.clone()))));
+    let explanation = e.explain("かく", None);
+    assert_eq!(explanation.context_source, ContextSource::Application);
+    assert_eq!(explanation.context.chars().count(), CONTEXT_CHARS);
+    assert!(
+        explanation.context.ends_with("がく"),
+        "{:?}",
+        explanation.context
+    );
 }
 
 #[test]
