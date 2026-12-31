@@ -4,11 +4,21 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-pub const CONTEXT_MODEL_FORMAT_VERSION: u32 = 2;
+/// The format version this engine writes.
+pub const CONTEXT_MODEL_FORMAT_VERSION: u32 = 3;
+/// The format versions this engine reads: a format-2 file, which carries no
+/// history scale, is read with a scale of 1.
+pub const CONTEXT_MODEL_FORMAT_VERSIONS: std::ops::RangeInclusive<u32> = 2..=3;
 const MAGIC: &[u8; 8] = b"KANAEMIC";
-const HEADER: usize = 32;
+/// The header of a format-2 file; a format-3 header has the history scale
+/// after it.
+const HEADER_V2: usize = 32;
+const HEADER: usize = 40;
 const BITS: std::ops::RangeInclusive<u8> = 10..=22;
 const MAX_LEN: u64 = HEADER as u64 + (4 << *BITS.end());
+/// The history scale of a residual that says none: the base model's weights
+/// as they are.
+const FULL_HISTORY: f32 = 1.0;
 /// Joins a feature's name and values; no context or surface holds it.
 const SEPARATOR: &str = "\u{1f}";
 /// The names of the features of the last 1, 2, … characters of the context:
@@ -280,12 +290,17 @@ pub struct ContextModel {
     base: u64,
     bits: u8,
     weights: Vec<f32>,
+    history_scale: f32,
 }
 impl ContextModel {
+    /// A residual of `weights` for `base`, under which the base's features
+    /// of a candidate's own commits in the field count `history_scale` of
+    /// their weight, from 0 to 1.
     pub fn from_weights(
         base: &RankingModel,
         bits: u8,
         weights: Vec<f32>,
+        history_scale: f32,
     ) -> Result<Self, ModelError> {
         if !BITS.contains(&bits) || weights.len() != 1usize << bits {
             return Err(ModelError::Malformed(
@@ -295,11 +310,29 @@ impl ContextModel {
         if !weights.iter().all(|w| w.is_finite()) {
             return Err(ModelError::Malformed("a context weight is not finite"));
         }
-        Ok(Self {
+        Self {
             base: base.fingerprint(),
             bits,
             weights,
-        })
+            history_scale: FULL_HISTORY,
+        }
+        .with_history_scale(history_scale)
+    }
+    /// The same residual under another history scale, for measuring what a
+    /// scale is worth with the residual fixed.
+    pub fn with_history_scale(mut self, history_scale: f32) -> Result<Self, ModelError> {
+        if !(0.0..=1.0).contains(&history_scale) {
+            return Err(ModelError::Malformed(
+                "the history scale is not between 0 and 1",
+            ));
+        }
+        self.history_scale = history_scale;
+        Ok(self)
+    }
+    /// How much the base model's features of a candidate's own commits in
+    /// the field count while this residual is in effect, from 0 to 1.
+    pub fn history_scale(&self) -> f32 {
+        self.history_scale
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ModelError> {
         let file = File::open(path)?;
@@ -311,24 +344,33 @@ impl ContextModel {
         Self::from_bytes(&bytes)
     }
     fn from_bytes(b: &[u8]) -> Result<Self, ModelError> {
-        if b.len() < HEADER || &b[..8] != MAGIC {
+        if b.len() < HEADER_V2 || &b[..8] != MAGIC {
             return Err(ModelError::Magic);
         }
         let version = u32::from_le_bytes(b[8..12].try_into().expect("four bytes"));
-        if version != CONTEXT_MODEL_FORMAT_VERSION {
+        if !CONTEXT_MODEL_FORMAT_VERSIONS.contains(&version) {
             return Err(ModelError::Version(version));
         }
+        let header = if version == 2 { HEADER_V2 } else { HEADER };
         let bits = b[12];
-        if !BITS.contains(&bits) || b[13..16] != [0; 3] || b.len() != HEADER + (4 << bits) {
+        if !BITS.contains(&bits) || b[13..16] != [0; 3] || b.len() != header + (4 << bits) {
             return Err(ModelError::Malformed(
                 "invalid context model header or length",
             ));
         }
+        let history_scale = if version == 2 {
+            FULL_HISTORY
+        } else {
+            if b[36..40] != [0; 4] {
+                return Err(ModelError::Malformed("a reserved field is not zero"));
+            }
+            f32::from_le_bytes(b[32..36].try_into().expect("four bytes"))
+        };
         let checksum = u64::from_le_bytes(b[24..32].try_into().expect("eight bytes"));
-        if xxhash_rust::xxh3::xxh3_64(&b[HEADER..]) != checksum {
+        if xxhash_rust::xxh3::xxh3_64(&b[header..]) != checksum {
             return Err(ModelError::Checksum);
         }
-        let weights: Vec<_> = b[HEADER..]
+        let weights: Vec<_> = b[header..]
             .as_chunks::<4>()
             .0
             .iter()
@@ -337,12 +379,15 @@ impl ContextModel {
         if !weights.iter().all(|w| w.is_finite()) {
             return Err(ModelError::Malformed("a context weight is not finite"));
         }
-        Ok(Self {
+        Self {
             base: u64::from_le_bytes(b[16..24].try_into().expect("eight bytes")),
             bits,
             weights,
-        })
+            history_scale: FULL_HISTORY,
+        }
+        .with_history_scale(history_scale)
     }
+    /// The residual as a file of the format this engine writes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let body: Vec<_> = self.weights.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut out = MAGIC.to_vec();
@@ -350,6 +395,8 @@ impl ContextModel {
         out.extend_from_slice(&[self.bits, 0, 0, 0]);
         out.extend_from_slice(&self.base.to_le_bytes());
         out.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&body).to_le_bytes());
+        out.extend_from_slice(&self.history_scale.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
         out.extend(body);
         out
     }
@@ -417,7 +464,7 @@ mod tests {
         for i in context_feature_indices(input, &CandidateFacts::plain(surface.to_owned()), 10) {
             weights[i] += 1.0;
         }
-        ContextModel::from_weights(base, 10, weights).unwrap()
+        ContextModel::from_weights(base, 10, weights, 1.0).unwrap()
     }
 
     #[test]
@@ -662,6 +709,7 @@ mod tests {
         let base = base(0.0);
         let model = residual(&base, &input("税", &[]), "納め");
         let bytes = model.to_bytes();
+        assert_eq!(bytes.len(), HEADER + 4096);
         let read = ContextModel::from_bytes(&bytes).unwrap();
         assert!(read.is_for(&base));
         assert!(!read.is_for(&self::base(0.25)));
@@ -671,19 +719,142 @@ mod tests {
             model.score(&input("税", &[]), &candidate)
         );
         let mut damaged = bytes.clone();
-        damaged[32] ^= 1;
-        assert!(ContextModel::from_bytes(&damaged).is_err());
-        let mut reserved = bytes.clone();
-        reserved[13] = 1;
-        assert!(ContextModel::from_bytes(&reserved).is_err());
+        damaged[HEADER] ^= 1;
+        assert!(matches!(
+            ContextModel::from_bytes(&damaged),
+            Err(ModelError::Checksum)
+        ));
+        for at in [13, 36, 39] {
+            let mut reserved = bytes.clone();
+            reserved[at] = 1;
+            assert!(ContextModel::from_bytes(&reserved).is_err(), "byte {at}");
+        }
         let mut earlier = bytes.clone();
         earlier[8..12].copy_from_slice(&1u32.to_le_bytes());
         assert!(matches!(
             ContextModel::from_bytes(&earlier),
             Err(ModelError::Version(1))
         ));
+        let mut later = bytes.clone();
+        later[8..12].copy_from_slice(&4u32.to_le_bytes());
+        assert!(matches!(
+            ContextModel::from_bytes(&later),
+            Err(ModelError::Version(4))
+        ));
         assert!(ContextModel::from_bytes(&bytes[..bytes.len() - 1]).is_err());
-        assert!(ContextModel::from_weights(&base, 9, vec![0.0; 512]).is_err());
-        assert!(ContextModel::from_weights(&base, 10, vec![f32::NAN; 1024]).is_err());
+        assert!(ContextModel::from_weights(&base, 9, vec![0.0; 512], 1.0).is_err());
+        assert!(ContextModel::from_weights(&base, 10, vec![f32::NAN; 1024], 1.0).is_err());
+    }
+
+    #[test]
+    fn the_history_scale_is_kept_by_the_file_and_must_be_between_zero_and_one() {
+        let base = base(0.0);
+        let scaled = |scale| ContextModel::from_weights(&base, 10, vec![0.5; 1024], scale);
+        for scale in [0.0, 0.25, 0.75, 1.0] {
+            let model = scaled(scale).unwrap();
+            assert_eq!(model.history_scale(), scale);
+            let read = ContextModel::from_bytes(&model.to_bytes()).unwrap();
+            assert_eq!(read.history_scale(), scale);
+            assert_eq!(read.with_history_scale(0.5).unwrap().history_scale(), 0.5);
+        }
+        for bad in [-0.1, 1.1, f32::NAN, f32::INFINITY] {
+            assert!(scaled(bad).is_err(), "{bad}");
+            assert!(scaled(1.0).unwrap().with_history_scale(bad).is_err());
+            let mut bytes = scaled(1.0).unwrap().to_bytes();
+            bytes[32..36].copy_from_slice(&bad.to_le_bytes());
+            assert!(ContextModel::from_bytes(&bytes).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_settings_history_scale_counts_over_a_file_of_either_format() {
+        let mut b = b"KANAEMIM".to_vec();
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&[16, 0, 0, 0]);
+        b.extend_from_slice(&1.0f32.to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        let mut weights = vec![0.0f32; 1 << 16];
+        for (feature, weight) in [("hl\u{1f}1", 5.0), ("s\u{1f}汽車", 1.0)] {
+            weights[crate::ranking::feature_index(feature, 16)] = weight;
+        }
+        let body: Vec<u8> = weights.iter().flat_map(|w| w.to_le_bytes()).collect();
+        b.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&body).to_le_bytes());
+        b.extend(body);
+        let base = Arc::new(RankingModel::from_bytes(b).unwrap());
+
+        let body: Vec<u8> = (0..1024).flat_map(|_| 0.0f32.to_le_bytes()).collect();
+        let mut format_2 = MAGIC.to_vec();
+        format_2.extend_from_slice(&2u32.to_le_bytes());
+        format_2.extend_from_slice(&[10, 0, 0, 0]);
+        format_2.extend_from_slice(&base.fingerprint().to_le_bytes());
+        format_2.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&body).to_le_bytes());
+        format_2.extend_from_slice(&body);
+        let format_2 = Arc::new(ContextModel::from_bytes(&format_2).unwrap());
+        let format_3 =
+            Arc::new(ContextModel::from_weights(&base, 10, vec![0.0; 1024], 0.0).unwrap());
+
+        let dictionary = TextDictionary::parse("きしゃ\t記者\t\t0\nきしゃ\t汽車\t\t0").0;
+        let mut engine = Engine::new(
+            [Slot::Dictionary(Box::new(dictionary))],
+            TextDictionary::default(),
+            Discard,
+        );
+        engine.set_model(Some(base));
+        engine.learn(&Effect::Committed {
+            reading: "きしゃ".into(),
+            okurigana: None,
+            surface: "記者".into(),
+        });
+        let first = |engine: &Engine| engine.convert("きしゃ", None)[0].surface.clone();
+        let tuned = |scale| crate::RankingTuning {
+            history_scale: scale,
+            context_strength: 1.0,
+        };
+        for (residual, as_the_file_says) in [(format_2, "記者"), (format_3, "汽車")] {
+            engine.set_context_model(Some(residual));
+            engine.set_tuning(tuned(None));
+            assert_eq!(first(&engine), as_the_file_says);
+            engine.set_tuning(tuned(Some(0.0)));
+            assert_eq!(first(&engine), "汽車");
+            engine.set_tuning(tuned(Some(1.0)));
+            assert_eq!(first(&engine), "記者");
+        }
+    }
+
+    #[test]
+    fn a_format_2_file_is_read_with_the_whole_history_counting() {
+        let base = base(0.0);
+        let body: Vec<u8> = (0..1024).flat_map(|_| 0.5f32.to_le_bytes()).collect();
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&[10, 0, 0, 0]);
+        bytes.extend_from_slice(&base.fingerprint().to_le_bytes());
+        bytes.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&body).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        assert_eq!(bytes.len(), HEADER_V2 + 4096);
+        let read = ContextModel::from_bytes(&bytes).unwrap();
+        assert!(read.is_for(&base));
+        assert_eq!(read.history_scale(), 1.0);
+        let candidate = CandidateFacts::plain("納め".into());
+        assert_eq!(
+            read.score(&input("税", &[]), &candidate),
+            0.5 * names(&input("税", &[]), "納め").len() as f32
+        );
+        let mut longer = bytes.clone();
+        longer.extend_from_slice(&[0; 8]);
+        assert!(ContextModel::from_bytes(&longer).is_err());
+        let mut damaged = bytes.clone();
+        damaged[HEADER_V2] ^= 1;
+        assert!(matches!(
+            ContextModel::from_bytes(&damaged),
+            Err(ModelError::Checksum)
+        ));
+        assert_eq!(
+            ContextModel::from_bytes(&read.to_bytes())
+                .unwrap()
+                .history_scale(),
+            1.0,
+            "written again, it is of the current format"
+        );
     }
 }

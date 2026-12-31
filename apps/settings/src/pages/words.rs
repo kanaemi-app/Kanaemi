@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use std::rc::Rc;
 
-use kanaemi_engine::{UserWord, add_user_word, edit_user_word, remove_user_word, user_words};
+use kanaemi_engine::{
+    RankingTuning, UserWord, add_user_word, edit_user_word, remove_user_word, user_words,
+};
 use kanaemi_functions::{LuauFunctions, builtin_sources};
 
 use super::dictionaries::in_background;
@@ -60,6 +62,10 @@ pub(super) fn UserWords(
             custom: store.files().custom,
             selections: store.files().selections,
             ranking_model: loaded.is_none_or(|l| l.settings.ranking_model),
+            tuning: loaded.map_or_else(Default::default, |l| RankingTuning {
+                history_scale: l.settings.history_scale,
+                context_strength: l.settings.context_strength,
+            }),
         };
         drop(store);
         let labels = labels.clone();

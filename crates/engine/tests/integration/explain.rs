@@ -1,10 +1,11 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kanaemi_core::Converter;
 use kanaemi_engine::{
-    CONTEXT_CHARS, ContextSource, DropReason, Dropped, Engine, Explanation, Lookup, LookupKey,
-    OkuriHead, Origin, OriginItem, RuleGroup, Score, Selections, Slot, TextDictionary,
-    mark_placeholders, show_placeholders,
+    CONTEXT_CHARS, ContextModel, ContextSource, DropReason, Dropped, Engine, Explanation, Lookup,
+    LookupKey, OkuriHead, Origin, OriginItem, RankingTuning, RuleGroup, Score, Selections, Slot,
+    TextDictionary, mark_placeholders, show_placeholders,
 };
 use proptest::prelude::*;
 
@@ -456,6 +457,93 @@ fn the_context_and_the_history_ranked_against_are_given() {
     assert_eq!(explanation.context, "きょうは");
     assert_eq!(explanation.context_source, ContextSource::Committed);
     assert_eq!(explanation.history_len, 1);
+}
+
+#[test]
+fn the_history_scale_in_effect_is_given_with_the_features_as_they_counted() {
+    let mut e = engine(vec![Slot::UserCustom, text("かく\t角\nかく\t画")], "");
+    let base = model(16, &[("hl\u{1f}1", 4.0), ("s\u{1f}画", 1.0)]);
+    e.set_model(Some(base.clone()));
+    e.commit("かく", "画");
+    let score = |explanation: &Explanation| match &explained(explanation, "画").score {
+        Score::Model { total, features } => (
+            *total,
+            features
+                .iter()
+                .filter(|(name, _)| name != "context")
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+        other => panic!("{other:?}"),
+    };
+    let alone = e.explain("かく", None);
+    assert_eq!(alone.history_scale, 1.0, "without a residual, all of it");
+    assert_eq!(score(&alone).0, 5.0);
+
+    let silent = |scale| {
+        Some(Arc::new(
+            ContextModel::from_weights(&base, 10, vec![0.0; 1024], scale).unwrap(),
+        ))
+    };
+    e.set_context_model(silent(1.0));
+    let whole = e.explain("かく", None);
+    assert_eq!(whole.history_scale, 1.0);
+    assert_eq!(score(&whole), score(&alone));
+
+    e.set_context_model(silent(0.25));
+    let quarter = e.explain("かく", None);
+    assert_eq!(quarter.history_scale, 0.25);
+    let (total, features) = score(&quarter);
+    assert_eq!(total, 2.0);
+    assert!(
+        features.contains(&("hl\u{1f}1".into(), 1.0)),
+        "{features:?}"
+    );
+    assert!(
+        features.contains(&("s\u{1f}画".into(), 1.0)),
+        "{features:?}"
+    );
+
+    e.set_model_enabled(false);
+    assert_eq!(e.explain("かく", None).history_scale, 1.0);
+}
+
+#[test]
+fn the_settings_tuning_is_given_as_it_counted_in_the_features() {
+    let mut e = engine(vec![Slot::UserCustom, text("かく\t角\nかく\t画")], "");
+    let base = model(16, &[("hl\u{1f}1", 4.0), ("s\u{1f}画", 1.0)]);
+    e.set_model(Some(base.clone()));
+    e.commit("かく", "画");
+    e.set_context_model(Some(Arc::new(
+        ContextModel::from_weights(&base, 10, vec![0.5; 1024], 0.25).unwrap(),
+    )));
+    let feature = |explanation: &Explanation, name: &str| match &explained(explanation, "画").score
+    {
+        Score::Model { features, .. } => features
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, w)| *w)
+            .unwrap_or_else(|| panic!("{name} in {features:?}")),
+        other => panic!("{other:?}"),
+    };
+    let as_trained = e.explain("かく", None);
+    assert_eq!(as_trained.history_scale, 0.25);
+    assert_eq!(as_trained.context_strength, 1.0);
+    let context = feature(&as_trained, "context");
+    assert!(context > 0.0, "{context}");
+
+    e.set_tuning(RankingTuning {
+        history_scale: Some(0.5),
+        context_strength: 2.0,
+    });
+    let tuned = e.explain("かく", None);
+    assert_eq!(
+        tuned.history_scale, 0.5,
+        "the settings count over the residual"
+    );
+    assert_eq!(tuned.context_strength, 2.0);
+    assert_eq!(feature(&tuned, "hl\u{1f}1"), 2.0);
+    assert_eq!(feature(&tuned, "context"), context * 2.0);
 }
 
 #[test]

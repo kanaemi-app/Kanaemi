@@ -7,15 +7,23 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use kanaemi_config::{DictionarySource, Files};
+use kanaemi_config::{DictionarySource, Files, Settings};
 use kanaemi_core::{Candidate, Config, Converter, Effect, Event, Mode};
-use kanaemi_engine::{Engine, Functions, LineSink, Selections, TextBeforeCaret};
+use kanaemi_engine::{Engine, Functions, LineSink, RankingTuning, Selections, TextBeforeCaret};
 use kanaemi_functions::LuauFunctions;
 
 use crate::control::{ControlPort, ControlRequest};
 use crate::dictionaries::{self, FileStamp, Stamp};
 use crate::functions;
 use crate::settings;
+
+/// How the settings weigh the field's commits and the context residual.
+fn tuning(settings: &Settings) -> RankingTuning {
+    RankingTuning {
+        history_scale: settings.history_scale,
+        context_strength: settings.context_strength,
+    }
+}
 
 /// What this process may do with the settings folder.
 #[derive(Clone, Copy)]
@@ -93,6 +101,7 @@ impl Profile {
         }
         // Stamped before reading, so a change while reading is seen next time.
         let (settings, settings_stamp) = settings::read_stamped(&dir, access);
+        let tuning = tuning(&settings);
         let files = settings.files;
         let dictionary_stamp =
             dictionaries::stamp(&dir, settings.dictionaries.as_deref(), &files.custom);
@@ -107,6 +116,7 @@ impl Profile {
         );
         engine.set_functions(Some(functions.clone() as Rc<dyn Functions>));
         engine.set_model_enabled(settings.ranking_model);
+        engine.set_tuning(tuning);
         let mut profile = Self {
             access,
             config: settings.config,
@@ -155,6 +165,7 @@ impl Profile {
         if settings::stamp(&self.dir) != self.settings_stamp {
             let (settings, stamp) = settings::read_stamped(&self.dir, self.access);
             functions_changed = settings.disabled_functions != self.disabled_functions;
+            self.engine.0.borrow_mut().set_tuning(tuning(&settings));
             self.disabled_functions = settings.disabled_functions;
             if std::mem::replace(&mut self.ranking_model, settings.ranking_model)
                 != settings.ranking_model
@@ -788,6 +799,39 @@ mod tests {
         fs::write(&settings, "").unwrap();
         profile.reload_if_changed();
         assert_eq!(engine.ranks_by_model(), Some(true), "the default");
+    }
+
+    #[test]
+    fn the_history_scale_and_the_context_strength_follow_the_settings() {
+        let dir = temp_dir("ranking-tuning");
+        let settings = dir.join(FILE_NAME);
+        fs::write(
+            &settings,
+            "[ranking]\nhistory_scale = 0.25\ncontext_strength = 2.0\n",
+        )
+        .unwrap();
+        let mut profile = Profile::open(&dir);
+        let in_effect = |profile: &Profile| {
+            let explanation = profile.engine.0.borrow().explain("きしゃ", None);
+            (explanation.history_scale, explanation.context_strength)
+        };
+        assert_eq!(in_effect(&profile), (0.25, 2.0));
+        fs::write(&settings, "[ranking]\nhistory_scale = 7\n").unwrap();
+        age(&settings);
+        profile.reload_if_changed();
+        assert_eq!(
+            in_effect(&profile),
+            (1.0, 1.0),
+            "an unreadable value is the default"
+        );
+        fs::write(
+            &settings,
+            "[ranking]\nhistory_scale = 0\ncontext_strength = 0\n",
+        )
+        .unwrap();
+        age(&settings);
+        profile.reload_if_changed();
+        assert_eq!(in_effect(&profile), (0.0, 0.0));
     }
 
     #[test]

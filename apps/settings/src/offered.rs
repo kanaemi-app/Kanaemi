@@ -14,8 +14,8 @@ use kanaemi_config::{
 };
 use kanaemi_core::Converter;
 use kanaemi_engine::{
-    Dictionary, Engine, LineSink, RankingModel, Selections, Slot, TextDictionary, UserWord,
-    mark_placeholders, open_dictionary, user_words,
+    Dictionary, Engine, LineSink, RankingModel, RankingTuning, Selections, Slot, TextDictionary,
+    UserWord, mark_placeholders, open_dictionary, user_words,
 };
 
 /// Where a word is offered without the user custom dictionary's words.
@@ -36,6 +36,7 @@ pub struct Sources {
     pub custom: PathBuf,
     pub selections: PathBuf,
     pub ranking_model: bool,
+    pub tuning: RankingTuning,
 }
 
 /// The engine that converts with `sources` as the IME would, but with only
@@ -74,6 +75,7 @@ pub fn engine_without_words(
                 .ok()
                 .map(Arc::new),
         );
+        engine.set_tuning(sources.tuning);
     }
     if let Ok(text) = fs::read_to_string(&sources.selections) {
         engine.replace_selections(Selections::parse(text));
@@ -177,6 +179,7 @@ mod tests {
             dir,
             listed: Some(listed),
             ranking_model: false,
+            tuning: RankingTuning::default(),
         }
     }
 

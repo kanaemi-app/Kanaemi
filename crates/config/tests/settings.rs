@@ -152,6 +152,39 @@ fn the_ranking_model_is_used_unless_turned_off() {
 }
 
 #[test]
+fn the_history_scale_and_the_context_strength_are_read_within_their_ranges() {
+    let (settings, _) = load("");
+    assert_eq!(settings.history_scale, None);
+    assert_eq!(settings.context_strength, 1.0);
+    let (settings, problems) = load("[ranking]\nhistory_scale = 0.25\ncontext_strength = 2.5");
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(settings.history_scale, Some(0.25));
+    assert_eq!(settings.context_strength, 2.5);
+    let (settings, problems) = load("[ranking]\nhistory_scale = 0\ncontext_strength = 3");
+    assert_eq!(problems, Vec::<String>::new(), "whole numbers are numbers");
+    assert_eq!(settings.history_scale, Some(0.0));
+    assert_eq!(settings.context_strength, 3.0);
+    for text in [
+        "history_scale = 1.5",
+        "history_scale = -0.1",
+        "history_scale = nan",
+        "history_scale = \"half\"",
+        "context_strength = -1",
+        "context_strength = inf",
+        "context_strength = 1e100",
+        "context_strength = true",
+    ] {
+        let (settings, problems) = load(&format!("[ranking]\n{text}"));
+        let item = format!("ranking.{}", text.split_once(' ').unwrap().0);
+        assert_eq!(problems, [item], "{text}");
+        assert_eq!(settings.history_scale, None, "{text}");
+        assert_eq!(settings.context_strength, 1.0, "{text}");
+    }
+    let (_, problems) = load("[ranking]\nhistory_scale = 2\ncontext_strength = 2");
+    assert_eq!(problems, ["ranking.history_scale"], "each item on its own");
+}
+
+#[test]
 fn the_model_is_toggled_only_while_choosing_a_candidate() {
     let (settings, problems) = load("[keys.candidates]\n\"f12\" = \"@toggle-model\"");
     assert_eq!(problems, Vec::<String>::new());
